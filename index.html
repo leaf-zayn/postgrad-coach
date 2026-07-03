@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>查找与排序交互实验台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="course-shell">
+    <header class="hero">
+      <div class="hero-main">
+        <p class="eyebrow">Interactive Data Structures Lab</p>
+        <h1>查找与排序交互实验台</h1>
+        <p class="hero-copy">目录负责切换知识点，实验台负责现场操作。每个模块都有人工输入、动态步骤、关键不变量和推荐案例，适合课堂边讲边演示。</p>
+      </div>
+      <div class="hero-rule">
+        <span>讲解主线</span>
+        <strong>输入 → 变化 → 原因</strong>
+        <small>不只看结果，重点看每一步为什么这样做。</small>
+      </div>
+    </header>
+
+    <nav id="moduleTabs" class="module-tabs" aria-label="知识点目录"></nav>
+
+    <section class="lab-grid">
+      <aside class="panel control-panel">
+        <div class="panel-head">
+          <p id="moduleCategory" class="eyebrow small">Topic</p>
+          <h2 id="moduleTitle">加载中</h2>
+          <p id="moduleIntro" class="module-intro"></p>
+        </div>
+        <div id="controlArea" class="control-area"></div>
+        <section class="block quick-block">
+          <h3>推荐演示</h3>
+          <p>案例只负责快速带入，不替代人工输入。你可以先跑案例，再继续手动操作。</p>
+          <div id="caseList" class="case-list"></div>
+        </section>
+      </aside>
+
+      <section class="panel stage-panel">
+        <div class="stage-head">
+          <div>
+            <p class="eyebrow small">Live Visualization</p>
+            <h2 id="stageTitle">等待操作</h2>
+          </div>
+          <div class="metric-row">
+            <span id="stepCounter">0 / 0 步</span>
+            <span id="stateSummary">空状态</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <div id="visualStage" class="visual-stage"></div>
+        </div>
+        <div class="player">
+          <button id="prevBtn" class="mini-btn">上一步</button>
+          <button id="playBtn" class="primary-btn">播放本次操作</button>
+          <button id="nextBtn" class="mini-btn">下一步</button>
+          <label class="speed-label">速度 <input id="speed" type="range" min="1" max="5" value="3"></label>
+          <div id="stepDots" class="step-dots"></div>
+        </div>
+      </section>
+
+      <aside class="panel explain-panel">
+        <section class="explain-card">
+          <p id="stepTag" class="step-tag">STEP</p>
+          <h2 id="stepTitle">等待演示</h2>
+          <p id="stepText">请选择目录，然后输入数据开始演示。</p>
+          <div id="formula" class="formula">关键公式或不变量会显示在这里。</div>
+        </section>
+        <section class="note-card">
+          <h3>本节要点</h3>
+          <ul id="moduleNotes"></ul>
+        </section>
+        <section class="note-card compact">
+          <h3>图例</h3>
+          <div class="legend-grid">
+            <span><i class="dot active"></i>当前访问</span>
+            <span><i class="dot path"></i>路径 / 区间</span>
+            <span><i class="dot good"></i>已确定</span>
+            <span><i class="dot bad"></i>冲突 / 失衡</span>
+            <span><i class="dot rotate"></i>旋转 / 分裂</span>
+            <span><i class="dot thread"></i>线索 / 链接</span>
+          </div>
+        </section>
+      </aside>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
