@@ -2,9 +2,13 @@ const CONFIG = {
   speedDelay: { 1: 1400, 2: 1050, 3: 760, 4: 500, 5: 320 },
   toastMs: 2400,
   maxInputItems: 36,
+  sortExternalExample: [37, 12, 89, 5, 64, 28, 73, 41, 9, 56, 18, 92],
   bTreeMaxKeys: 3,
   bTreeMinKeys: 1,
   bPlusMinKeys: 2,
+  hashDefaultSize: 11,
+  hashRandomOffsets: [3, 7, 1, 9, 4, 6, 2, 8, 5, 10],
+  hashFocusSelector: ".hash-cell.active, .hash-cell.good, .hash-cell.bad, .hash-cell.path",
 };
 
 const COLORS = {
@@ -193,73 +197,263 @@ function drawBinaryTree(root, options = {}) {
   return svg(edges + nodes + overlay, width, height);
 }
 
+function bNodeWidth(keys) {
+  return Math.max(86, Math.max(keys.length, 1) * 48 + 24);
+}
+
 function bNodeSvg(x, y, keys, status = "normal") {
   const safeKeys = keys.map((key) => escapeHtml(key));
-  const width = Math.max(86, safeKeys.length * 48 + 24);
+  const width = bNodeWidth(keys);
   const left = x - width / 2;
   const dividers = safeKeys.slice(1).map((_, index) => {
     const lineX = left + 12 + (index + 1) * 48;
     return `<line x1="${lineX}" y1="${y - 22}" x2="${lineX}" y2="${y + 22}" stroke="rgba(24,77,67,0.18)"></line>`;
   }).join("");
-  const texts = safeKeys.map((key, index) => `<text class="bnode-text" x="${x - (safeKeys.length - 1) * 24 + index * 48}" y="${y}">${key}</text>`).join("");
+  const texts = safeKeys.length
+    ? safeKeys.map((key, index) => `<text class="bnode-text" x="${x - (safeKeys.length - 1) * 24 + index * 48}" y="${y}">${key}</text>`).join("")
+    : `<text class="bnode-text bnode-empty" x="${x}" y="${y}">新根</text>`;
   return `<g><rect x="${left}" y="${y - 23}" width="${width}" height="46" rx="14" fill="${nodeFill(status)}" stroke="${nodeStroke(status)}" stroke-width="3"></rect>${dividers}${texts}</g>`;
 }
 
+function bTreePortKey(nodeId, index) {
+  return `${nodeId}:${index}`;
+}
+
+function bTreeChildInterval(keys, index) {
+  if (!keys.length) return "唯一孩子";
+  if (index === 0) return `< ${keys[0]}`;
+  if (index === keys.length) return `> ${keys[keys.length - 1]}`;
+  return `${keys[index - 1]} < x < ${keys[index]}`;
+}
+
+function bPlusChildInterval(keys, index) {
+  if (!keys.length) return "唯一叶子";
+  if (index === 0) return `x <= ${keys[0]}`;
+  return `${keys[index - 1]} < x <= ${keys[index]}`;
+}
+
+function bPlusLeafBoundary(rootKeys, index) {
+  if (!rootKeys.length) return "边界: 全部记录";
+  if (index === 0) return `边界: x <= ${rootKeys[0]}`;
+  return `边界: ${rootKeys[index - 1]} < x <= ${rootKeys[index]}`;
+}
+
+function bPlusLeafBoundarySvg(point, rootKeys, index) {
+  const label = escapeHtml(bPlusLeafBoundary(rootKeys, index));
+  return `<g class="bplus-boundary"><rect x="${point.x - 67}" y="${point.y + 34}" width="134" height="28" rx="10"></rect><text x="${point.x}" y="${point.y + 49}">${label}</text></g>`;
+}
+
+function bTreePortX(centerX, keys, index) {
+  const width = bNodeWidth(keys);
+  const left = centerX - width / 2;
+  return left + ((index + 0.5) * width) / (keys.length + 1);
+}
+
+function bTreePortsSvg(node, point, activePortSet, intervalOf = bTreeChildInterval) {
+  if (!node.children.length) return "";
+  return Array.from({ length: node.keys.length + 1 }, (_, index) => {
+    const x = bTreePortX(point.x, node.keys, index);
+    const y = point.y + 27;
+    const active = activePortSet.has(bTreePortKey(node.id, index));
+    const interval = escapeHtml(intervalOf(node.keys, index));
+    return `<g class="btree-port ${active ? "active" : ""}"><line x1="${x}" y1="${point.y + 20}" x2="${x}" y2="${y + 8}"></line><circle cx="${x}" cy="${y + 8}" r="4.5"></circle><text class="btree-port-label" x="${x}" y="${y + 24}">P${index}</text><text class="btree-port-range" x="${x}" y="${y + 39}">${interval}</text></g>`;
+  }).join("");
+}
+
+function bTreeSplitGuideSvg(splitPlan, allNodes, positions) {
+  if (!splitPlan) return "";
+  const node = allNodes.find((item) => item.id === splitPlan.nodeId);
+  if (!node) return "";
+  const point = positions.get(node);
+  const median = escapeHtml(splitPlan.median);
+  const leftKeys = escapeHtml(`[${splitPlan.leftKeys.join(", ")}]`);
+  const rightKeys = escapeHtml(`[${splitPlan.rightKeys.join(", ")}]`);
+  const leftLabel = escapeHtml(splitPlan.leftLabel || "左留");
+  const middleLabel = escapeHtml(splitPlan.middleLabel || "中位上升");
+  const rightLabel = escapeHtml(splitPlan.rightLabel || "右分");
+  const y = point.y + (splitPlan.offsetY ?? 70);
+  return `
+    <g class="split-guide">
+      <rect x="${point.x - 154}" y="${y - 21}" width="96" height="42" rx="12"></rect>
+      <text x="${point.x - 106}" y="${y - 4}">${leftLabel}</text>
+      <text x="${point.x - 106}" y="${y + 12}">${leftKeys}</text>
+      <rect class="median" x="${point.x - 45}" y="${y - 26}" width="90" height="52" rx="13"></rect>
+      <text x="${point.x}" y="${y - 6}">${middleLabel}</text>
+      <text x="${point.x}" y="${y + 12}">${median}</text>
+      <path d="M ${point.x} ${y - 34} L ${point.x} ${point.y + 28}" marker-end="url(#arrow)"></path>
+      <rect x="${point.x + 58}" y="${y - 21}" width="96" height="42" rx="12"></rect>
+      <text x="${point.x + 106}" y="${y - 4}">${rightLabel}</text>
+      <text x="${point.x + 106}" y="${y + 12}">${rightKeys}</text>
+    </g>`;
+}
+
 function drawBTree(root, highlights = {}) {
-  if (!root || !root.keys.length) return emptyVisual("B 树为空", "输入关键字后，观察一个节点如何容纳多个关键字。 ");
+  if (!root || (!root.keys.length && !root.children.length)) return emptyVisual("B 树为空", "输入关键字后，观察一个节点如何容纳多个关键字。 ");
   const levels = [];
   const edges = [];
-  function walk(node, depth, parent = null) {
+  function walk(node, depth, parent = null, childIndex = -1) {
     levels[depth] ||= [];
     levels[depth].push(node);
-    if (parent) edges.push({ from: parent, to: node });
-    node.children.forEach((child) => walk(child, depth + 1, node));
+    if (parent) edges.push({ from: parent, to: node, childIndex });
+    node.children.forEach((child, index) => walk(child, depth + 1, node, index));
   }
   walk(root, 0);
   const width = Math.max(920, Math.max(...levels.map((level) => level.length)) * 180 + 160);
-  const height = Math.max(460, levels.length * 116 + 100);
+  const height = Math.max(500, levels.length * 136 + 120);
   const pos = new Map();
   levels.forEach((level, depth) => {
     level.forEach((node, index) => {
       const gap = width / (level.length + 1);
-      pos.set(node, { x: gap * (index + 1), y: 76 + depth * 116 });
+      pos.set(node, { x: gap * (index + 1), y: 76 + depth * 136 });
     });
   });
+  const activePortSet = new Set((highlights.ports || []).map((port) => (typeof port === "string" ? port : bTreePortKey(port.node, port.index))));
   const edgeSvg = edges.map((edge) => {
     const from = pos.get(edge.from);
     const to = pos.get(edge.to);
-    return `<line class="edge" x1="${from.x}" y1="${from.y + 24}" x2="${to.x}" y2="${to.y - 24}"></line>`;
+    const startX = bTreePortX(from.x, edge.from.keys, edge.childIndex);
+    const active = activePortSet.has(bTreePortKey(edge.from.id, edge.childIndex));
+    return `<line class="edge btree-edge ${active ? "active" : ""}" x1="${startX}" y1="${from.y + 38}" x2="${to.x}" y2="${to.y - 24}"></line>`;
   }).join("");
   const highlightIds = new Set((highlights.nodes || []).map(String));
-  const nodeSvg = levels.flat().map((node) => {
+  const badIds = new Set((highlights.badNodes || []).map(String));
+  const goodIds = new Set((highlights.goodNodes || []).map(String));
+  const activeIds = new Set((highlights.activeNodes || []).map(String));
+  const allNodes = levels.flat();
+  const nodeSvg = allNodes.map((node) => {
     const point = pos.get(node);
-    const status = highlightIds.has(node.id) ? "rotate" : "normal";
+    const status = badIds.has(node.id) ? "bad" : activeIds.has(node.id) ? "active" : goodIds.has(node.id) ? "good" : highlightIds.has(node.id) ? "rotate" : "normal";
     return bNodeSvg(point.x, point.y, node.keys, status);
   }).join("");
-  return svg(edgeSvg + nodeSvg, width, height);
+  const portSvg = allNodes.map((node) => bTreePortsSvg(node, pos.get(node), activePortSet)).join("");
+  const splitGuide = bTreeSplitGuideSvg(highlights.splitPlan, allNodes, pos);
+  return svg(edgeSvg + nodeSvg + portSvg + splitGuide, width, height);
 }
 
-function drawBPlus(leaves, activeLeafIndex = -1) {
-  if (!leaves.length) return emptyVisual("B+ 树为空", "插入关键字后，所有记录都会保存在叶子层。 ");
-  const width = Math.max(920, leaves.length * 170 + 160);
-  const height = 430;
-  if (leaves.length === 1) {
-    const oneLeaf = bNodeSvg(width / 2, 190, leaves[0].keys, activeLeafIndex === 0 ? "rotate" : "active");
-    const caption = `<text x="30" y="330" fill="#184d43" font-size="16" font-weight="900">B+ 树只有一个叶节点时，根节点本身就是叶节点；继续插入到满后才会分裂出索引层。</text>`;
-    return svg(oneLeaf + caption, width, height);
+const BPLUS_ROOT_ID = "bplus-root";
+
+function bPlusMaxKey(node) {
+  return node.keys[node.keys.length - 1];
+}
+
+function buildBPlusIndexRoot(leaves) {
+  if (leaves.length <= 1) return null;
+  let level = leaves;
+  let depth = 0;
+  while (level.length > 1) {
+    const next = [];
+    for (let index = 0; index < level.length; index += CONFIG.bTreeMaxKeys) {
+      const children = level.slice(index, index + CONFIG.bTreeMaxKeys);
+      next.push({
+        id: `bplus-i-${depth}-${index}-${children.map((child) => child.id).join("-")}`,
+        keys: children.map((child) => bPlusMaxKey(child)),
+        children,
+        leaf: false,
+      });
+    }
+    level = next;
+    depth += 1;
   }
-  const rootKeys = leaves.slice(1).map((leaf) => leaf.keys[0]);
-  const leafPoints = leaves.map((_, index) => ({ x: (width / (leaves.length + 1)) * (index + 1), y: 272 }));
-  const root = { x: width / 2, y: 92 };
-  const rootSvg = rootKeys.length ? bNodeSvg(root.x, root.y, rootKeys, "active") : bNodeSvg(root.x, root.y, leaves[0].keys, "active");
-  const edges = rootKeys.length ? leafPoints.map((point) => `<line class="edge" x1="${root.x}" y1="${root.y + 24}" x2="${point.x}" y2="${point.y - 24}"></line>`).join("") : "";
-  const chain = leafPoints.slice(0, -1).map((point, index) => {
-    const next = leafPoints[index + 1];
+  level[0].id = BPLUS_ROOT_ID;
+  return level[0];
+}
+
+function collectBPlusLevels(root) {
+  const levels = [];
+  function walk(node, depth) {
+    levels[depth] ||= [];
+    levels[depth].push(node);
+    if (!node.children) return;
+    node.children.forEach((child) => walk(child, depth + 1));
+  }
+  walk(root, 0);
+  return levels;
+}
+
+function bPlusPortX(centerX, keys, index) {
+  return centerX - ((keys.length - 1) * 24) + index * 48;
+}
+
+function bPlusPortsSvg(node, point, activePortSet) {
+  if (!node.children?.length) return "";
+  return node.keys.map((_, index) => {
+    const x = bPlusPortX(point.x, node.keys, index);
+    const y = point.y + 27;
+    const active = activePortSet.has(bTreePortKey(node.id, index));
+    const interval = escapeHtml(bPlusChildInterval(node.keys, index));
+    return `<g class="btree-port ${active ? "active" : ""}"><line x1="${x}" y1="${point.y + 20}" x2="${x}" y2="${y + 8}"></line><circle cx="${x}" cy="${y + 8}" r="4.5"></circle><text class="btree-port-label" x="${x}" y="${y + 24}">P${index}</text><text class="btree-port-range" x="${x}" y="${y + 39}">${interval}</text></g>`;
+  }).join("");
+}
+
+function bPlusContainsLeaf(node, leaf) {
+  if (node === leaf) return true;
+  return Boolean(node.children?.some((child) => bPlusContainsLeaf(child, leaf)));
+}
+
+function addBPlusPathPorts(node, leaf, activePortSet) {
+  if (!node.children?.length) return false;
+  const index = node.children.findIndex((child) => bPlusContainsLeaf(child, leaf));
+  if (index === -1) return false;
+  activePortSet.add(bTreePortKey(node.id, index));
+  addBPlusPathPorts(node.children[index], leaf, activePortSet);
+  return true;
+}
+
+function drawBPlus(leaves, highlights = {}) {
+  if (typeof highlights === "number") highlights = { leafIndex: highlights };
+  const activeLeafIndex = highlights.leafIndex ?? -1;
+  if (!leaves.length) return emptyVisual("B+ 树为空", "插入关键字后，所有记录都会保存在叶子层。 ");
+  const width = Math.max(920, leaves.length * 180 + 160);
+  if (leaves.length === 1) {
+    const height = 430;
+    const positions = new Map([[leaves[0], { x: width / 2, y: 190 }]]);
+    const oneLeaf = bNodeSvg(width / 2, 190, leaves[0].keys, activeLeafIndex === 0 ? "rotate" : "active");
+    const boundary = bPlusLeafBoundarySvg({ x: width / 2, y: 190 }, [], 0);
+    const splitGuide = bTreeSplitGuideSvg(highlights.splitPlan, leaves, positions);
+    const caption = `<text x="30" y="330" fill="#184d43" font-size="16" font-weight="900">B+ 树只有一个叶节点时，根节点本身就是叶节点；继续插入到满后才会分裂出索引层。</text>`;
+    return svg(oneLeaf + boundary + splitGuide + caption, width, height);
+  }
+  const root = buildBPlusIndexRoot(leaves);
+  const levels = collectBPlusLevels(root);
+  const height = Math.max(500, levels.length * 136 + 130);
+  const positions = new Map();
+  levels.forEach((level, depth) => {
+    level.forEach((node, index) => {
+      const gap = width / (level.length + 1);
+      positions.set(node, { x: gap * (index + 1), y: 76 + depth * 136 });
+    });
+  });
+  const activePortSet = new Set((highlights.ports || []).map((port) => (typeof port === "string" ? port : bTreePortKey(port.node, port.index))));
+  if (activeLeafIndex >= 0 && leaves[activeLeafIndex]) addBPlusPathPorts(root, leaves[activeLeafIndex], activePortSet);
+  const edges = levels.flatMap((level) => level.filter((node) => node.children?.length).flatMap((node) => {
+    const from = positions.get(node);
+    return node.children.map((child, index) => {
+      const to = positions.get(child);
+      const active = activePortSet.has(bTreePortKey(node.id, index));
+      return `<line class="edge btree-edge ${active ? "active" : ""}" x1="${bPlusPortX(from.x, node.keys, index)}" y1="${from.y + 38}" x2="${to.x}" y2="${to.y - 24}"></line>`;
+    });
+  })).join("");
+  const indexNodes = levels.slice(0, -1).flat().map((node) => {
+    const point = positions.get(node);
+    return bNodeSvg(point.x, point.y, node.keys, node.id === BPLUS_ROOT_ID ? "active" : "normal");
+  }).join("");
+  const ports = levels.slice(0, -1).flat().map((node) => bPlusPortsSvg(node, positions.get(node), activePortSet)).join("");
+  const leafMaxKeys = leaves.map((leaf) => bPlusMaxKey(leaf));
+  const leafSvg = leaves.map((leaf, index) => {
+    const point = positions.get(leaf);
+    return bNodeSvg(point.x, point.y, leaf.keys, index === activeLeafIndex ? "rotate" : "normal");
+  }).join("");
+  const boundarySvg = leaves.map((leaf, index) => bPlusLeafBoundarySvg(positions.get(leaf), leafMaxKeys, index)).join("");
+  const chain = leaves.slice(0, -1).map((leaf, index) => {
+    const point = positions.get(leaf);
+    const next = positions.get(leaves[index + 1]);
     return `<path class="leaf-chain" marker-end="url(#arrow)" d="M ${point.x + 58} ${point.y + 36} C ${point.x + 90} ${point.y + 68}, ${next.x - 90} ${next.y + 68}, ${next.x - 58} ${next.y + 36}"></path>`;
   }).join("");
-  const leafSvg = leaves.map((leaf, index) => bNodeSvg(leafPoints[index].x, leafPoints[index].y, leaf.keys, index === activeLeafIndex ? "rotate" : "normal")).join("");
-  const caption = `<text x="30" y="390" fill="#184d43" font-size="16" font-weight="900">B+ 树叶子层有序链表：适合范围查询，从一个叶节点顺着链继续扫。</text>`;
-  return svg(rootSvg + edges + chain + leafSvg + caption, width, height);
+  const splitGuide = bTreeSplitGuideSvg(highlights.splitPlan, leaves, positions);
+  const rootPoint = positions.get(root);
+  const rootNote = `<text class="bplus-index-note" x="${rootPoint.x}" y="${rootPoint.y - 42}">内部节点关键字 = 对应孩子子树最大值；每个关键字正下方连一个孩子</text>`;
+  const caption = `<text x="30" y="${height - 34}" fill="#184d43" font-size="16" font-weight="900">B+ 树叶子层保存真实记录并按顺序相连；内部节点只保存边界索引。</text>`;
+  return svg(rootNote + edges + chain + indexNodes + leafSvg + boundarySvg + ports + splitGuide + caption, width, height);
 }
 
 function arrayVisual(values, states = {}, labels = {}) {
@@ -274,8 +468,112 @@ function barVisual(values, states = {}) {
   }).join("")}</div>`;
 }
 
+function heapVisual(values, heapSize = values.length, states = {}) {
+  const levels = Math.max(1, Math.floor(Math.log2(Math.max(values.length, 1))) + 1);
+  const height = Math.max(280, levels * 96 + 42);
+  const positions = values.map((_, index) => {
+    const level = Math.floor(Math.log2(index + 1));
+    const first = (2 ** level) - 1;
+    const offset = index - first;
+    const count = 2 ** level;
+    return { x: ((offset + 1) / (count + 1)) * 100, y: 38 + level * 92 };
+  });
+  const edges = values.map((_, index) => {
+    const left = index * 2 + 1;
+    const right = index * 2 + 2;
+    return [left, right].filter((child) => child < values.length).map((child) => {
+      const from = positions[index];
+      const to = positions[child];
+      const edgeClass = child >= heapSize ? "heap-edge sorted" : "heap-edge";
+      return `<line class="${edgeClass}" x1="${from.x}%" y1="${from.y + 26}" x2="${to.x}%" y2="${to.y - 26}"></line>`;
+    }).join("");
+  }).join("");
+  const nodes = values.map((value, index) => {
+    const point = positions[index];
+    const role = index >= heapSize ? "sorted" : index >= Math.floor(heapSize / 2) ? "leaf" : "parent";
+    const state = states[index] || "";
+    return `<div class="heap-node ${role} ${state}" style="left:${point.x}%; top:${point.y}px"><strong>${escapeHtml(value)}</strong><small>i=${index}</small></div>`;
+  }).join("");
+  const cells = values.map((value, index) => {
+    const state = states[index] || "";
+    const role = index >= heapSize ? "sorted" : "heap";
+    const childText = index < heapSize ? `L=${index * 2 + 1 < heapSize ? index * 2 + 1 : "-"} R=${index * 2 + 2 < heapSize ? index * 2 + 2 : "-"}` : "已排序";
+    return `<div class="heap-array-cell ${role} ${state}"><span>a[${index}]</span><strong>${escapeHtml(value)}</strong><em>${childText}</em></div>`;
+  }).join("");
+  return `<div class="heap-visual"><div class="heap-tree" style="height:${height}px"><svg class="heap-edges" viewBox="0 0 100 ${height}" preserveAspectRatio="none">${edges}</svg>${nodes}</div><div class="heap-array">${cells}</div></div>`;
+}
+
+function quickVisual(values, low, high, pivotIndex, i = -1, j = -1, fixed = {}) {
+  const cells = values.map((value, index) => {
+    const inRange = index >= low && index <= high;
+    const zone = fixed[index] ? "fixed" : !inRange ? "outside" : index === pivotIndex ? "pivot-marker" : index <= i ? "left-zone" : index === j ? "scan" : "right-zone";
+    const pointers = [index === pivotIndex ? "pivot" : "", index === i ? "i" : "", index === j ? "j" : ""].filter(Boolean).join(" / ");
+    return `<div class="quick-cell ${zone}"><span>a[${index}]</span><strong>${escapeHtml(value)}</strong><em>${pointers || (inRange ? "分区中" : "区间外")}</em></div>`;
+  }).join("");
+  const band = `<div class="partition-band"><strong>当前分区 [${low}, ${high}]</strong><span>pivot = a[${pivotIndex}] = ${escapeHtml(values[pivotIndex])}</span><span>左侧 <= pivot，右侧 >= pivot</span></div>`;
+  return `<div class="quick-visual">${band}<div class="quick-array">${cells}</div></div>`;
+}
+
+function radixDigitLabel(exp) {
+  if (exp === 1) return "个位";
+  if (exp === 10) return "十位";
+  if (exp === 100) return "百位";
+  if (exp === 1000) return "千位";
+  return `${exp} 位`;
+}
+
+function radixVisual(values, buckets, exp, activeBucket = -1, phase = "distribute", sourceIndex = -1, collected = []) {
+  const source = values.map((value, index) => `<div class="radix-source-cell ${index === sourceIndex ? "active" : ""}"><span>a[${index}]</span><strong>${escapeHtml(value)}</strong><em>${radixDigitLabel(exp)}</em></div>`).join("");
+  const bucketHtml = buckets.map((bucket, index) => {
+    const nodes = bucket.length ? bucket.map((value) => `<span class="radix-node">${escapeHtml(value)}</span>`).join("") : `<span class="radix-empty">空</span>`;
+    return `<div class="radix-bucket ${index === activeBucket ? "active" : ""}"><strong>桶 ${index}</strong><div class="radix-bucket-body">${nodes}</div></div>`;
+  }).join("");
+  const output = collected.length ? collected.map((value) => `<span>${escapeHtml(value)}</span>`).join("") : `<em>等待按 0 → 9 收集</em>`;
+  return `<div class="radix-visual"><div class="radix-rule"><strong>${radixDigitLabel(exp)}</strong><span>桶号 = floor(key / ${exp}) mod 10</span><span>${phase === "collect" ? "按桶序稳定收集" : "保持原顺序分配入桶"}</span></div><div class="radix-source">${source}</div><div class="radix-buckets">${bucketHtml}</div><div class="radix-output"><strong>本轮收集结果</strong><div>${output}</div></div></div>`;
+}
+
+function externalVisual(segments, buffers = [], output = [], activeSegment = -1, stage = "") {
+  const segmentHtml = segments.map((segment, index) => {
+    const values = Array.isArray(segment) ? segment : segment.values;
+    const label = Array.isArray(segment) ? `归并段 R${index + 1}` : segment.label;
+    const records = values.map((value) => `<span>${escapeHtml(value)}</span>`).join("");
+    return `<div class="run-segment ${index === activeSegment ? "active" : ""}"><strong>${escapeHtml(label)}</strong><div>${records}</div></div>`;
+  }).join("");
+  const bufferHtml = buffers.length ? buffers.map((buffer) => `<div class="merge-buffer ${buffer.done ? "done" : buffer.active ? "active" : ""}"><strong>${escapeHtml(buffer.label)}</strong><span>${buffer.done ? "空" : escapeHtml(buffer.value)}</span></div>`).join("") : `<div class="merge-buffer empty"><strong>输入缓冲区</strong><span>等待装入段头</span></div>`;
+  const outputHtml = output.length ? output.map((value) => `<span>${escapeHtml(value)}</span>`).join("") : `<em>等待输出</em>`;
+  return `<div class="external-visual"><div class="external-stage">${escapeHtml(stage || "外部排序模拟")}</div><section><h4>磁盘上的有序归并段</h4><div class="run-grid">${segmentHtml}</div></section><section><h4>内存输入缓冲区</h4><div class="merge-buffer-row">${bufferHtml}</div></section><section><h4>输出缓冲区 / 新归并段</h4><div class="external-output">${outputHtml}</div></section></div>`;
+}
+
 function conceptVisual(cards) {
   return `<div class="concept-grid">${cards.map((card) => `<section class="concept-card ${card.kind || ""}"><strong>${escapeHtml(card.title)}</strong><p>${escapeHtml(card.text)}</p><small>${escapeHtml(card.meta || "")}</small></section>`).join("")}</div>`;
+}
+
+function hashTableVisual(table, states = {}, labels = {}, metrics = []) {
+  const metricHtml = metrics.length ? `<div class="hash-metrics">${metrics.map((item) => `<span><strong>${escapeHtml(item.label)}</strong>${escapeHtml(item.value)}</span>`).join("")}</div>` : "";
+  const legend = [
+    ["hash-cell-active", "正在探测"],
+    ["hash-cell-bad", "冲突占用"],
+    ["hash-cell-good", "放入/命中"],
+    ["hash-cell-path", "空槽/失败点"],
+  ].map(([kind, text]) => `<span><i class="${kind}"></i>${text}</span>`).join("");
+  const slots = table.map((value, index) => {
+    const empty = value === null || value === undefined;
+    const state = states[index] || "";
+    const display = empty ? "空" : value;
+    const stateText = state === "active" ? "探测中" : state === "bad" ? "冲突" : state === "good" ? "可用" : state === "path" ? "终止" : empty ? "空槽" : "已占";
+    const caption = labels[index] || stateText;
+    return `<div class="hash-cell ${empty ? "hash-cell-empty" : "hash-cell-filled"} ${state}"><span class="hash-cell-index">table[${index}]</span><strong>${escapeHtml(display)}</strong><em>${escapeHtml(caption)}</em></div>`;
+  }).join("");
+  return `<div class="hash-board hash-array-board">${metricHtml}<div class="hash-array-scroll" style="--hash-size:${table.length}"><div class="hash-array-row">${slots}</div></div><div class="hash-legend">${legend}</div></div>`;
+}
+
+function hashChainVisual(buckets, activeIndex = -1, metrics = []) {
+  const metricHtml = metrics.length ? `<div class="hash-metrics">${metrics.map((item) => `<span><strong>${escapeHtml(item.label)}</strong>${escapeHtml(item.value)}</span>`).join("")}</div>` : "";
+  const rows = buckets.map((bucket, index) => {
+    const nodes = bucket.length ? bucket.map((value) => `<span class="chain-node">${escapeHtml(value)}</span>`).join(`<b class="chain-arrow">→</b>`) : `<span class="chain-empty">空链</span>`;
+    return `<div class="chain-row ${index === activeIndex ? "active" : ""}"><strong class="chain-index">${index}</strong><div class="chain-list">${nodes}</div></div>`;
+  }).join("");
+  return `<div class="hash-board">${metricHtml}<div class="chain-table">${rows}</div></div>`;
 }
 
 function setSteps(steps, { start = 0, play = false } = {}) {
@@ -290,6 +588,7 @@ function renderStep() {
   const current = app.steps[app.stepIndex];
   els.stageTitle.textContent = current.title;
   els.visualStage.innerHTML = current.visual;
+  focusCurrentHashSlot();
   els.stepTag.textContent = current.tag;
   els.stepTitle.textContent = current.title;
   els.stepText.textContent = current.text;
@@ -308,6 +607,12 @@ function renderStep() {
       renderStep();
     });
   });
+}
+
+function focusCurrentHashSlot() {
+  const target = els.visualStage.querySelector(CONFIG.hashFocusSelector);
+  if (!target || typeof target.scrollIntoView !== "function") return;
+  target.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
 }
 
 function nextStep() {
@@ -822,7 +1127,7 @@ class BTreeLab {
   }
 
   intro() {
-    return demoStep("B/B+树", "手动插入多路查找树关键字", "选择 B 树或 B+ 树后输入关键字。B 树重点看中间关键字上升；B+ 树重点看叶节点分裂和叶链。", "本演示阶数简化为最多 3 个关键字，超过就分裂。", this.render());
+    return demoStep("B/B+树", "手动插入多路查找树关键字", "选择 B 树或 B+ 树后输入关键字。B 树重点看中间关键字上升；B+ 树按考研教材画法，重点看内部节点如何保存各孩子最大值边界。", "本演示容量简化为最多 3 个关键字，超过就分裂。", this.render());
   }
 
   overview() {
@@ -832,12 +1137,12 @@ class BTreeLab {
         { title: "所有叶同层", text: "B/B+ 树始终保持多路平衡，叶节点在同一层。", meta: "高度平衡。", kind: "active" },
         { title: "关键字上下限", text: "插入溢出要分裂，删除下溢要借位或合并。", meta: "最常考边界。", kind: "bad" },
       ])),
-      demoStep("B/B+考点", "B 树和 B+ 树区别", "B 树的每个节点都可以保存记录；B+ 树内部节点只保存索引，真实记录都在叶子层，叶子还按关键字顺序链接。", "B+ 树更适合范围查询；B 树可能在内部节点命中记录。", conceptVisual([
+      demoStep("B/B+考点", "B 树和 B+ 树区别", "B 树的每个节点都可以保存记录；B+ 树内部节点只保存边界索引，真实记录都在叶子层，叶子还按关键字顺序链接。", "本页采用考研教材常见画法：B+ 树内部节点第 i 个关键字 = 第 i 个孩子子树最大关键字。", conceptVisual([
         { title: "B 树", text: "内部节点和叶节点都可保存记录，查找可能提前结束。", meta: "命中路径不一定到叶。", kind: "path" },
-        { title: "B+ 树", text: "内部节点只做索引，所有记录都在叶子。", meta: "查找一定到叶。", kind: "rotate" },
+        { title: "B+ 树", text: "内部节点保存边界值，所有记录都在叶子。", meta: "查找一定到叶。", kind: "rotate" },
         { title: "叶链", text: "B+ 树叶子层有序相连，范围查询顺着叶链扫。", meta: "数据库索引常考。", kind: "thread" },
       ])),
-      demoStep("B/B+考点", "插入与删除口诀", "插入：先找到叶子，满了就分裂，B 树提升中间关键字，B+ 树复制右叶首关键字到父索引。删除：能借位先借位，不能借再合并，根空则树高下降。", "插入看分裂；删除看借位、合并、根收缩。", conceptVisual([
+      demoStep("B/B+考点", "插入与删除口诀", "插入：先找到叶子，满了就分裂。B 树提升中间关键字；B+ 树真实记录留在叶子，父索引刷新为各孩子最大值。删除：能借位先借位，不能借再合并。", "插入看分裂；删除看借位、合并、索引边界刷新。", conceptVisual([
         { title: "插入分裂", text: "满节点分裂，父节点可能继续溢出。", meta: "可能向上连锁。", kind: "rotate" },
         { title: "删除借位", text: "兄弟关键字数超过下限，优先借位。", meta: "不降低树高。", kind: "good" },
         { title: "删除合并", text: "兄弟不能借时合并，父节点关键字减少。", meta: "可能根收缩。", kind: "bad" },
@@ -846,7 +1151,7 @@ class BTreeLab {
   }
 
   render(highlight = {}) {
-    return this.mode === "bplus" ? drawBPlus(this.leaves, highlight.leafIndex ?? -1) : drawBTree(this.root, highlight);
+    return this.mode === "bplus" ? drawBPlus(this.leaves, highlight) : drawBTree(this.root, highlight);
   }
 
   add(tag, title, text, formula, highlight = {}) {
@@ -909,17 +1214,25 @@ class BTreeLab {
   splitChild(parent, index) {
     const child = parent.children[index];
     const right = new BNode(child.leaf);
-    const median = child.keys[1];
-    right.keys = child.keys.slice(2);
-    child.keys = child.keys.slice(0, 1);
+    const originalKeys = [...child.keys];
+    const medianIndex = Math.floor(originalKeys.length / 2);
+    const median = originalKeys[medianIndex];
+    const leftKeys = originalKeys.slice(0, medianIndex);
+    const rightKeys = originalKeys.slice(medianIndex + 1);
+    const splitPlan = { nodeId: child.id, leftKeys, median, rightKeys };
+    this.add("发现满节点", `P${index} 指向的孩子 [${originalKeys.join(",")}] 已满`, "下降前先检查孩子容量。这个孩子已经达到关键字上限，若继续插入会溢出，所以必须先分裂再决定往左还是往右走。", `P${index} = ${bTreeChildInterval(parent.keys, index)}；满节点关键字数=${CONFIG.bTreeMaxKeys}。`, { nodes: [parent.id], badNodes: [child.id], ports: [{ node: parent.id, index }], splitPlan });
+    this.add("确定中位数", `中位关键字 ${median} 上升`, `把满节点 [${originalKeys.join(",")}] 按中位数切开：左边保留 [${leftKeys.join(",")}]，中位数 ${median} 上升到父节点，右边分出 [${rightKeys.join(",")}].`, "B 树分裂口诀：左留，中王上升，右分。", { badNodes: [child.id], splitPlan });
+    right.keys = rightKeys;
+    child.keys = leftKeys;
     if (!child.leaf) {
-      right.children = child.children.slice(2);
-      child.children = child.children.slice(0, 2);
+      right.children = child.children.slice(medianIndex + 1);
+      child.children = child.children.slice(0, medianIndex + 1);
     }
     parent.keys.splice(index, 0, median);
     parent.children.splice(index + 1, 0, right);
     parent.leaf = false;
-    this.add("分裂", `节点满，提升中间关键字 ${median}`, "满节点分裂为左右两个节点，中间关键字上升到父节点。这样每个节点都重新满足关键字数量上限。", "B 树分裂：left | median↑ | right。", { nodes: [parent.id, child.id, right.id] });
+    this.add("分裂完成", `父节点接收 ${median}，产生左右两个孩子`, `父节点现在多了关键字 ${median}；原孩子变成左孩子 [${child.keys.join(",")}]，新孩子成为右孩子 [${right.keys.join(",")}]. 注意父节点下方相邻两个端口分别连向左右孩子。`, `完成后：P${index} -> [${child.keys.join(",")}]，P${index + 1} -> [${right.keys.join(",")}].`, { nodes: [parent.id, child.id, right.id], goodNodes: [child.id, right.id], ports: [{ node: parent.id, index }, { node: parent.id, index: index + 1 }] });
+    return median;
   }
 
   insertNonFull(node, value) {
@@ -932,10 +1245,12 @@ class BTreeLab {
     }
     while (i >= 0 && value < node.keys[i]) i -= 1;
     i += 1;
-    this.add("下降", `选择第 ${i + 1} 个孩子`, "根据节点内关键字区间决定要进入哪个孩子。", "多路查找：k 个关键字划分 k+1 个区间。", { nodes: [node.id, node.children[i].id] });
+    this.add("下降", `走 P${i}：${bTreeChildInterval(node.keys, i)}`, `${value} 落在节点 [${node.keys.join(",")}] 的 P${i} 区间，所以沿这个端口进入对应孩子。图中父节点底部的 P${i} 就是这条指针。`, `节点有 ${node.keys.length} 个关键字，就有 ${node.keys.length + 1} 个孩子区间。`, { nodes: [node.id, node.children[i].id], ports: [{ node: node.id, index: i }] });
     if (node.children[i].keys.length === CONFIG.bTreeMaxKeys) {
-      this.splitChild(node, i);
-      if (value > node.keys[i]) i += 1;
+      const median = this.splitChild(node, i);
+      const nextIndex = value > median ? i + 1 : i;
+      this.add("重选区间", `分裂后重新判断 ${value} 该走哪边`, `${median} 已经上升到父节点。现在用 ${value} 和 ${median} 比较：${value > median ? `${value} > ${median}，改走右侧 P${nextIndex}` : `${value} < ${median}，继续走左侧 P${nextIndex}`}。`, `分裂后必须重新比较，因为父节点多了一个分隔关键字 ${median}。`, { nodes: [node.id, node.children[nextIndex].id], ports: [{ node: node.id, index: nextIndex }] });
+      i = nextIndex;
     }
     this.insertNonFull(node.children[i], value);
   }
@@ -960,7 +1275,9 @@ class BTreeLab {
 
   deleteFromNode(node, value) {
     const index = this.findKey(node, value);
-    this.add("查找", `在节点 [${node.keys.join(",")}] 中定位 ${value}`, index < node.keys.length && node.keys[index] === value ? "关键字命中，按叶节点或内部节点规则删除。" : "关键字不在当前节点，按区间继续下降。", "B 树删除必须保证下降到孩子前，孩子关键字数不少于最小值。", { nodes: [node.id] });
+    const hit = index < node.keys.length && node.keys[index] === value;
+    const lookupHighlight = hit || node.leaf ? { nodes: [node.id] } : { nodes: [node.id, node.children[index].id], ports: [{ node: node.id, index }] };
+    this.add("查找", `在节点 [${node.keys.join(",")}] 中定位 ${value}`, hit ? "关键字命中，按叶节点或内部节点规则删除。" : node.leaf ? "关键字不在当前叶节点，查找结束。" : `${value} 不在当前节点内，它落在 P${index} 区间：${bTreeChildInterval(node.keys, index)}，所以下一步沿 P${index} 下降。`, hit ? "命中关键字后再区分叶节点 / 内部节点。" : "B 树删除必须保证下降到孩子前，孩子关键字数不少于最小值。", lookupHighlight);
     if (index < node.keys.length && node.keys[index] === value) {
       if (node.leaf) {
         node.keys.splice(index, 1);
@@ -976,7 +1293,7 @@ class BTreeLab {
     }
     let childIndex = index;
     if (node.children[childIndex].keys.length === CONFIG.bTreeMinKeys) {
-      this.add("补足孩子", `下降前检查第 ${childIndex + 1} 个孩子`, "孩子只有最小关键字数，若直接下降后删除可能下溢。先尝试向兄弟借位，不能借再合并。", "B 树删除原则：不向关键字数不足的孩子下降。", { nodes: [node.id, node.children[childIndex].id] });
+      this.add("补足孩子", `下降前检查 P${childIndex} 孩子`, `P${childIndex} 孩子只有最小关键字数，若直接下降后删除可能下溢。先尝试向兄弟借位，不能借再合并。`, "B 树删除原则：不向关键字数不足的孩子下降。", { nodes: [node.id, node.children[childIndex].id], ports: [{ node: node.id, index: childIndex }] });
       childIndex = this.fillChild(node, childIndex);
     }
     this.deleteFromNode(node.children[childIndex], value);
@@ -1036,19 +1353,23 @@ class BTreeLab {
   borrowFromPrev(parent, index) {
     const child = parent.children[index];
     const sibling = parent.children[index - 1];
-    child.keys.unshift(parent.keys[index - 1]);
+    const oldParentKey = parent.keys[index - 1];
+    const siblingMax = sibling.keys[sibling.keys.length - 1];
+    child.keys.unshift(oldParentKey);
     if (!child.leaf) child.children.unshift(sibling.children.pop());
     parent.keys[index - 1] = sibling.keys.pop();
-    this.add("向左兄弟借位", `孩子从左兄弟借到 ${parent.keys[index - 1]}`, "左兄弟关键字数超过下限，父关键字下移到孩子，左兄弟最大关键字上移到父节点。", "借位保持中序顺序：left < parent < child。", { nodes: [parent.id, child.id, sibling.id] });
+    this.add("向左兄弟借位", `左兄弟 ${siblingMax} 上移，父关键字 ${oldParentKey} 下移`, `左兄弟关键字数超过下限，够借。操作不是把 ${siblingMax} 直接塞进目标孩子，而是：左兄弟最大值 ${siblingMax} 上移替换父关键字，父原关键字 ${oldParentKey} 下移到目标孩子。`, `借位前后仍保持顺序：左兄弟最大值 < 父关键字 < 目标孩子。`, { nodes: [parent.id, child.id, sibling.id] });
   }
 
   borrowFromNext(parent, index) {
     const child = parent.children[index];
     const sibling = parent.children[index + 1];
-    child.keys.push(parent.keys[index]);
+    const oldParentKey = parent.keys[index];
+    const siblingMin = sibling.keys[0];
+    child.keys.push(oldParentKey);
     if (!child.leaf) child.children.push(sibling.children.shift());
     parent.keys[index] = sibling.keys.shift();
-    this.add("向右兄弟借位", `孩子从右兄弟借到 ${parent.keys[index]}`, "右兄弟关键字数超过下限，父关键字下移到孩子，右兄弟最小关键字上移到父节点。", "借位优先于合并，因为它不降低树高。", { nodes: [parent.id, child.id, sibling.id] });
+    this.add("向右兄弟借位", `右兄弟 ${siblingMin} 上移，父关键字 ${oldParentKey} 下移`, `右兄弟关键字数超过下限，够借。操作不是把 ${siblingMin} 直接塞进目标孩子，而是：右兄弟最小值 ${siblingMin} 上移替换父关键字，父原关键字 ${oldParentKey} 下移到目标孩子。`, "借位优先于合并，因为它不降低树高。", { nodes: [parent.id, child.id, sibling.id] });
   }
 
   mergeChildren(parent, index) {
@@ -1069,20 +1390,37 @@ class BTreeLab {
       return;
     }
     if (!this.leaves.length) {
-      this.leaves.push({ keys: [value] });
+      const firstLeaf = new BNode(true);
+      firstLeaf.keys = [value];
+      this.leaves.push(firstLeaf);
       this.add("插入", `创建第一个叶节点 ${value}`, "B+ 树的记录保存在叶子层。当前只有一个叶节点，内部索引为空。", "叶节点保存真实记录。", { leafIndex: 0 });
       return;
     }
     let index = this.leaves.findIndex((leaf) => value <= leaf.keys[leaf.keys.length - 1]);
     if (index === -1) index = this.leaves.length - 1;
     const leaf = this.leaves[index];
+    if (this.leaves.length > 1) {
+      const leafMaxKeys = this.leaves.map((item) => bPlusMaxKey(item));
+      this.add("定位叶子", bPlusLeafBoundary(leafMaxKeys, index), `B+ 树内部节点保存的是各孩子子树的最大关键字。查找 ${value} 时，逐层选择第一个最大值 >= ${value} 的孩子，最终落到叶节点 [${leaf.keys.join(",")}].`, "教材版 B+ 树：内部节点关键字数 = 孩子数，每个关键字代表对应孩子的最大值。", { leafIndex: index });
+    }
     leaf.keys.push(value);
     leaf.keys.sort((a, b) => a - b);
-    this.add("插入", `把 ${value} 插入目标叶节点`, "先在叶子内部保持有序插入。如果叶节点超过上限，再分裂叶节点并更新父索引。", "B+ 树查找最终落到叶子。", { leafIndex: index });
+    this.add("插入", `把 ${value} 插入目标叶节点`, `先在叶子内部保持有序插入，当前叶节点变为 [${leaf.keys.join(",")}]. 如果叶节点超过上限，再分裂叶节点并更新父索引。`, "B+ 树查找最终落到叶子。", { leafIndex: index });
     if (leaf.keys.length > CONFIG.bTreeMaxKeys) {
-      const rightKeys = leaf.keys.splice(Math.ceil(leaf.keys.length / 2));
-      this.leaves.splice(index + 1, 0, { keys: rightKeys });
-      this.add("分裂", `叶节点分裂，索引提升 ${rightKeys[0]}`, "B+ 树分裂叶节点时，右叶第一个关键字复制到父索引；真实记录仍留在叶子层。", "B+ 树：separator = rightLeaf.firstKey。", { leafIndex: index + 1 });
+      const mid = Math.ceil(leaf.keys.length / 2);
+      const beforeKeys = [...leaf.keys];
+      const leftKeys = beforeKeys.slice(0, mid);
+      const rightKeys = beforeKeys.slice(mid);
+      const leftMax = leftKeys[leftKeys.length - 1];
+      const rightMax = rightKeys[rightKeys.length - 1];
+      const splitPlan = { nodeId: leaf.id, leftKeys, median: rightMax, rightKeys, leftLabel: `左max=${leftMax}`, middleLabel: "写父索引", rightLabel: `右max=${rightMax}`, offsetY: -72 };
+      this.add("叶满分裂", `叶节点 [${beforeKeys.join(",")}] 超过上限`, `B+ 树叶节点分裂时，真实记录仍然都在叶子层。左叶变成 [${leftKeys.join(",")}]，右叶变成 [${rightKeys.join(",")}]. 父索引要记录两个孩子的最大值：左孩子最大 ${leftMax}，右孩子最大 ${rightMax}。`, "对比 B 树：B 树把中位关键字上升；教材版 B+ 树不把记录上升，只把孩子最大值写成索引边界。", { leafIndex: index, splitPlan });
+      leaf.keys = leftKeys;
+      const right = new BNode(true);
+      right.keys = rightKeys;
+      this.leaves.splice(index + 1, 0, right);
+      const leafMaxKeys = this.leaves.map((item) => bPlusMaxKey(item));
+      this.add("分裂完成", `父索引刷新为孩子最大值`, `现在每个叶子都有自己的边界：左叶 ${bPlusLeafBoundary(leafMaxKeys, index)}，右叶 ${bPlusLeafBoundary(leafMaxKeys, index + 1)}。内部节点显示的关键字就是这些孩子最大值的索引副本。`, "教材版 B+ 树看边界：第 i 个关键字 = 第 i 个孩子子树最大关键字。", { leafIndex: index + 1 });
     }
   }
 
@@ -1097,6 +1435,10 @@ class BTreeLab {
       return;
     }
     const leaf = this.leaves[index];
+    if (this.leaves.length > 1) {
+      const leafMaxKeys = this.leaves.map((item) => bPlusMaxKey(item));
+      this.add("定位叶子", bPlusLeafBoundary(leafMaxKeys, index), `${value} 只会在叶子层删除。内部索引按“孩子最大值”逐层定位，最终走到叶节点 [${leaf.keys.join(",")}].`, "B+ 树内部节点只是边界索引，不保存真实记录。", { leafIndex: index });
+    }
     leaf.keys = leaf.keys.filter((key) => key !== value);
     this.add("叶删", `从叶节点删除 ${value}`, "B+ 树删除真实记录只发生在叶子层。删除后检查叶节点关键字数是否低于下限。", "叶子下限：除根外至少 ceil(maxKeys/2) 个关键字。", { leafIndex: index });
     if (this.leaves.length === 1 || leaf.keys.length >= CONFIG.bPlusMinKeys) return;
@@ -1104,24 +1446,24 @@ class BTreeLab {
     const right = this.leaves[index + 1];
     if (left && left.keys.length > CONFIG.bPlusMinKeys) {
       leaf.keys.unshift(left.keys.pop());
-      this.add("向左叶借位", "从左兄弟借最大关键字", "左叶关键字数超过下限，可以把最大关键字借给当前叶；父索引用当前叶第一个关键字刷新。", "B+ 树借位后要更新分隔关键字。", { leafIndex: index });
+      this.add("向左叶借位", "从左兄弟借最大关键字", "左叶关键字数超过下限，可以把最大关键字借给当前叶；借位后父索引按各孩子新的最大值重新刷新。", "B+ 树借位后刷新的是孩子最大值边界。", { leafIndex: index });
       return;
     }
     if (right && right.keys.length > CONFIG.bPlusMinKeys) {
       leaf.keys.push(right.keys.shift());
-      this.add("向右叶借位", "从右兄弟借最小关键字", "右叶关键字数超过下限，可以把最小关键字借给当前叶；右叶新的第一个关键字成为父索引。", "B+ 树叶节点借位不改变叶链顺序。", { leafIndex: index });
+      this.add("向右叶借位", "从右兄弟借最小关键字", "右叶关键字数超过下限，可以把最小关键字借给当前叶；借位后当前叶最大值可能变化，父索引随之刷新。", "B+ 树叶节点借位不改变叶链顺序。", { leafIndex: index });
       return;
     }
     if (left) {
       left.keys.push(...leaf.keys);
       this.leaves.splice(index, 1);
-      this.add("叶合并", "与左兄弟合并", "左右叶都不能借位，只能合并叶节点，并删除父索引中对应分隔关键字。叶链也要跳过被删除叶。", "合并可能让索引层继续下溢。", { leafIndex: index - 1 });
+      this.add("叶合并", "与左兄弟合并", "左右叶都不能借位，只能合并叶节点；父索引中对应孩子消失，剩余索引继续按孩子最大值重算。叶链也要跳过被删除叶。", "合并可能让索引层继续下溢。", { leafIndex: index - 1 });
       return;
     }
     if (right) {
       leaf.keys.push(...right.keys);
       this.leaves.splice(index + 1, 1);
-      this.add("叶合并", "与右兄弟合并", "右兄弟不能借位时，与当前叶合并；父索引减少一个分隔关键字。", "B+ 树范围查询依赖叶链保持有序。", { leafIndex: index });
+      this.add("叶合并", "与右兄弟合并", "右兄弟不能借位时，与当前叶合并；父索引少一个孩子边界，并按合并后叶子的最大值刷新。", "B+ 树范围查询依赖叶链保持有序。", { leafIndex: index });
     }
   }
 
@@ -1136,7 +1478,7 @@ class BTreeLab {
     this.leaves.forEach((leaf, index) => {
       const inRange = leaf.keys.filter((key) => key >= start && key <= end);
       if (inRange.length) hits.push(...inRange);
-      this.steps.push(demoStep("范围查询", `扫描叶节点 [${leaf.keys.join(",")}]`, inRange.length ? `命中 ${inRange.join(", ")}，继续沿叶链向右扫描。` : leaf.keys[0] > end ? "当前叶最小值已经超过右边界，范围查询可以停止。" : "当前叶没有命中，继续沿叶链。", "B+ 树范围查询：先定位起点叶，再顺着叶链扫描。", this.render({ leafIndex: index })));
+      this.steps.push(demoStep("范围查询", `扫描第 ${index + 1} 个叶节点 [${leaf.keys.join(",")}]`, inRange.length ? `命中 ${inRange.join(", ")}，继续沿叶链向右扫描。` : leaf.keys[0] > end ? "当前叶最小值已经超过右边界，范围查询可以停止。" : "当前叶没有命中，继续沿叶链。", "B+ 树范围查询：先定位起点叶，再顺着叶链扫描。", this.render({ leafIndex: index })));
       if (leaf.keys[0] > end) return;
     });
     this.steps.push(demoStep("范围查询", `范围 [${start}, ${end}] 查询完成`, hits.length ? `结果为：${hits.join(", ")}。` : "该范围没有命中关键字。", "B+ 树比 B 树更适合范围查询，因为数据都在叶子层且叶子有序链接。", this.render({})));
@@ -1388,6 +1730,234 @@ function nextPrime(value) {
   return n;
 }
 
+function hashComparisonVisual(rows) {
+  return `<div class="hash-comparison"><table><thead><tr><th>方法</th><th>装填因子</th><th>平均探测/查找</th><th>冲突/最长链</th><th>核心结论</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.alpha)}</td><td>${escapeHtml(row.avg)}</td><td>${escapeHtml(row.conflict)}</td><td>${escapeHtml(row.note)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+class HashLab {
+  constructor() {
+    this.steps = [];
+    this.lastSummary = "Hash：等待输入";
+  }
+
+  summary() { return this.lastSummary; }
+
+  intro() {
+    return demoStep("Hash", "散列表冲突处理实验", "输入关键字、表长和冲突处理方法，观察 h(key)、冲突位置、探测序列、拉链挂接和性能指标。", "装填因子 α = n / m；冲突处理决定 ASL 和失败查找路径。", this.overviewVisual());
+  }
+
+  overviewVisual() {
+    return conceptVisual([
+      { title: "开放地址", text: "冲突后在同一张表里继续探测空槽。", meta: "线性/平方/双散列/伪随机。", kind: "active" },
+      { title: "拉链法", text: "每个桶后挂同义词链表，冲突元素进入链。", meta: "链长影响查找。", kind: "thread" },
+      { title: "性能分析", text: "重点看装填因子、平均探测次数、冲突次数和最长链。", meta: "α 越大越慢。", kind: "bad" },
+    ]);
+  }
+
+  run(values, target, method = "linear", size = CONFIG.hashDefaultSize) {
+    this.steps = [];
+    const tableSize = Math.max(3, Math.trunc(size) || CONFIG.hashDefaultSize);
+    if (method === "overview") this.overview();
+    else if (method === "performance") this.performance(values, tableSize);
+    else if (method === "chaining") this.chaining(values, target, tableSize);
+    else this.openAddress(values, target, method, tableSize);
+    this.lastSummary = `Hash：${this.methodName(method)}，m=${tableSize}，n=${values.length}`;
+    return this.steps;
+  }
+
+  overview() {
+    this.steps.push(demoStep("Hash 总览", "散列查找为什么快", "散列表先用散列函数把关键字映射到表地址，理想情况下 O(1) 命中。真正考试重点是：冲突发生后怎么办。", "h(key)=key mod m；冲突就是多个 key 映射到同一地址。", this.overviewVisual()));
+    this.steps.push(demoStep("Hash 总览", "开放地址法", "发生冲突时不额外挂链，而是在表内按探测序列继续找下一个候选位置。表不满时，线性探测一定能找到空槽。", "Hi=(H(key)+di) mod m。", conceptVisual([
+      { title: "线性探测", text: "di=0,1,2,...,m-1。", meta: "容易产生堆积。", kind: "bad" },
+      { title: "平方探测", text: "di=0,1²,-1²,2²,-2²,...。", meta: "减轻堆积。", kind: "active" },
+      { title: "双散列", text: "di=i*H2(key)。", meta: "分布通常更均匀。", kind: "good" },
+    ])));
+    this.steps.push(demoStep("Hash 总览", "拉链法与性能", "拉链法把同义词放在同一个桶的链表里。性能分析重点看装填因子 α、成功 ASL、失败 ASL、最长链。", "α=n/m；拉链法失败查找平均约看 α 个结点。", conceptVisual([
+      { title: "拉链法", text: "冲突进链表，不需要寻找新表槽。", meta: "删除也简单。", kind: "thread" },
+      { title: "成功 ASL", text: "平均找到一个已有关键字要比较几次。", meta: "越小越好。", kind: "good" },
+      { title: "失败 ASL", text: "找不到时平均要检查多少位置或链结点。", meta: "常和 α 有关。", kind: "path" },
+    ])));
+  }
+
+  methodName(method) {
+    return ({ linear: "线性探测", quadratic: "平方探测", double: "双散列", random: "伪随机探测", chaining: "拉链法", performance: "性能分析", overview: "考点总览" })[method] || "线性探测";
+  }
+
+  hash(value, size) { return ((Math.abs(value) % size) + size) % size; }
+
+  secondHash(value, size) {
+    if (size <= 3) return 1;
+    return 1 + (Math.abs(value) % (size - 2));
+  }
+
+  probeOffset(method, value, probe, size) {
+    if (probe === 0) return { offset: 0, label: "d0=0" };
+    if (method === "quadratic") {
+      const k = Math.ceil(probe / 2);
+      const sign = probe % 2 === 1 ? 1 : -1;
+      return { offset: sign * k * k, label: `d${probe}=${sign > 0 ? "+" : "-"}${k}²` };
+    }
+    if (method === "double") {
+      const step = this.secondHash(value, size);
+      return { offset: probe * step, label: `d${probe}=${probe}×${step}` };
+    }
+    if (method === "random") {
+      const offset = CONFIG.hashRandomOffsets[(probe - 1) % CONFIG.hashRandomOffsets.length];
+      return { offset, label: `d${probe}=R${probe}=${offset}` };
+    }
+    return { offset: probe, label: `d${probe}=+${probe}` };
+  }
+
+  probeIndex(method, value, probe, size) {
+    const base = this.hash(value, size);
+    const { offset, label } = this.probeOffset(method, value, probe, size);
+    return { index: ((base + offset) % size + size) % size, base, offset, label };
+  }
+
+  metrics(table, insertedCount, totalProbes, conflicts, extra = {}) {
+    return [
+      { label: "m", value: table.length },
+      { label: "n", value: insertedCount },
+      { label: "α", value: (insertedCount / table.length).toFixed(2) },
+      { label: "冲突", value: conflicts },
+      { label: "平均探测", value: insertedCount ? (totalProbes / insertedCount).toFixed(2) : "0.00" },
+      ...Object.entries(extra).map(([label, value]) => ({ label, value })),
+    ];
+  }
+
+  openAddress(values, target, method, size) {
+    const table = Array(size).fill(null);
+    let totalProbes = 0;
+    let conflicts = 0;
+    this.steps.push(demoStep("开放地址", `${this.methodName(method)}建表`, `表长 m=${size}，散列函数 h(key)=key mod ${size}。冲突后按 ${this.methodName(method)} 的探测序列继续找空槽。`, this.openFormula(method, size), hashTableVisual(table, {}, {}, this.metrics(table, 0, 0, 0))));
+    values.forEach((value) => {
+      const base = this.hash(value, size);
+      this.steps.push(demoStep("散列函数", `插入 ${value}：h(${value})=${base}`, `先计算初始地址 ${base}。若该槽为空就直接放入；若已占用就按探测序列继续。`, `h(${value}) = ${value} mod ${size} = ${base}。`, hashTableVisual(table, { [base]: "active" }, { [base]: "h(key)" }, this.metrics(table, table.filter((item) => item !== null).length, totalProbes, conflicts))));
+      for (let probe = 0; probe < size; probe += 1) {
+        const { index, label } = this.probeIndex(method, value, probe, size);
+        const states = { [index]: table[index] === null ? "good" : "bad" };
+        const labels = { [index]: label };
+        if (table[index] === null) {
+          table[index] = value;
+          totalProbes += probe + 1;
+          this.steps.push(demoStep("插入", `${value} 放入 table[${index}]`, probe === 0 ? "初始地址为空，没有冲突。" : `前面发生 ${probe} 次冲突，按 ${label} 找到空槽。`, this.openFormula(method, size), hashTableVisual(table, { [index]: "good" }, labels, this.metrics(table, table.filter((item) => item !== null).length, totalProbes, conflicts))));
+          return;
+        }
+        conflicts += 1;
+        this.steps.push(demoStep("冲突", `table[${index}] 已有 ${table[index]}`, `${value} 想放入 table[${index}]，但该位置已被 ${table[index]} 占用，所以继续探测。`, this.openFormula(method, size), hashTableVisual(table, states, labels, this.metrics(table, table.filter((item) => item !== null).length, totalProbes, conflicts))));
+      }
+      this.steps.push(demoStep("失败", `${value} 插入失败`, "探测一整轮仍找不到空槽，说明表过满或探测序列覆盖不足。", "开放地址法要求控制装填因子。", hashTableVisual(table, {}, {}, this.metrics(table, table.filter((item) => item !== null).length, totalProbes, conflicts))));
+    });
+    this.searchOpen(table, target, method, size, totalProbes, conflicts);
+  }
+
+  openFormula(method, size) {
+    if (method === "quadratic") return "平方探测：di = 0, 1², -1², 2², -2²...；常要求 m 为 4k+3 型素数。";
+    if (method === "double") return "双散列：Hi=(H(key)+i*H2(key)) mod m，H2(key) 不能为 0。";
+    if (method === "random") return "伪随机探测：di 来自固定伪随机序列，减少规律性堆积。";
+    return `线性探测：Hi=(H(key)+i) mod ${size}，容易产生堆积。`;
+  }
+
+  searchOpen(table, target, method, size, totalProbes, conflicts) {
+    const insertedCount = table.filter((item) => item !== null).length;
+    this.steps.push(demoStep("查找", `查找 ${target}`, `按同一套探测序列查找 ${target}。遇到目标则成功；遇到空槽则失败，因为插入时若存在一定会经过这里。`, this.openFormula(method, size), hashTableVisual(table, {}, {}, this.metrics(table, insertedCount, totalProbes, conflicts))));
+    for (let probe = 0; probe < size; probe += 1) {
+      const { index, label } = this.probeIndex(method, target, probe, size);
+      const hit = table[index] === target;
+      const empty = table[index] === null;
+      this.steps.push(demoStep("查找", `探测 table[${index}]`, hit ? `table[${index}]=${target}，查找成功，探测 ${probe + 1} 次。` : empty ? `table[${index}] 为空，查找失败，探测 ${probe + 1} 次。` : `table[${index}]=${table[index]}，不是 ${target}，继续探测。`, `${label}；ASL 本质就是平均探测次数。`, hashTableVisual(table, { [index]: hit ? "good" : empty ? "path" : "active" }, { [index]: label }, this.metrics(table, insertedCount, totalProbes, conflicts, { "本次查找": probe + 1 }))));
+      if (hit || empty) return;
+    }
+    this.steps.push(demoStep("查找", "查找失败", "探测完整张表仍未命中，判定失败。", "开放地址失败查找最坏可能检查 m 个槽。", hashTableVisual(table, {}, {}, this.metrics(table, insertedCount, totalProbes, conflicts, { "本次查找": size }))));
+  }
+
+  chaining(values, target, size) {
+    const buckets = Array.from({ length: size }, () => []);
+    let collisions = 0;
+    this.steps.push(demoStep("拉链法", "按桶建同义词链", `表长 m=${size}，h(key)=key mod ${size}。冲突时不找新槽，而是把关键字挂到对应桶的链表后面。`, "拉链法：bucket[h(key)].push(key)。", hashChainVisual(buckets, -1, this.chainMetrics(buckets, values.length, collisions))));
+    values.forEach((value) => {
+      const index = this.hash(value, size);
+      if (buckets[index].length) collisions += 1;
+      this.steps.push(demoStep("定位桶", `插入 ${value}：h(${value})=${index}`, buckets[index].length ? `桶 ${index} 已有 ${buckets[index].join(" → ")}，发生冲突，直接挂链。` : `桶 ${index} 为空，作为链表第一个结点。`, `h(${value}) = ${value} mod ${size} = ${index}。`, hashChainVisual(buckets, index, this.chainMetrics(buckets, buckets.flat().length, collisions))));
+      buckets[index].push(value);
+      this.steps.push(demoStep("挂链", `${value} 挂到桶 ${index}`, `桶 ${index} 当前链为：${buckets[index].join(" → ")}。拉链法不会因为表槽被占而继续探测其它槽。`, "同义词链越长，查找比较次数越多。", hashChainVisual(buckets, index, this.chainMetrics(buckets, buckets.flat().length, collisions))));
+    });
+    this.searchChain(buckets, target, size, collisions);
+  }
+
+  chainMetrics(buckets, insertedCount, collisions) {
+    const longest = Math.max(0, ...buckets.map((bucket) => bucket.length));
+    const successCost = buckets.reduce((sum, bucket) => sum + bucket.reduce((inner, _, index) => inner + index + 1, 0), 0);
+    return [
+      { label: "m", value: buckets.length },
+      { label: "n", value: insertedCount },
+      { label: "α", value: (insertedCount / buckets.length).toFixed(2) },
+      { label: "冲突", value: collisions },
+      { label: "最长链", value: longest },
+      { label: "成功ASL", value: insertedCount ? (successCost / insertedCount).toFixed(2) : "0.00" },
+    ];
+  }
+
+  searchChain(buckets, target, size, collisions) {
+    const index = this.hash(target, size);
+    this.steps.push(demoStep("查找", `查找 ${target}：先到桶 ${index}`, `拉链法查找只需要扫描 h(${target})=${index} 这一条链，不会检查其它桶。`, "失败查找成本约等于该桶链长。", hashChainVisual(buckets, index, this.chainMetrics(buckets, buckets.flat().length, collisions))));
+    const bucket = buckets[index];
+    for (let i = 0; i < bucket.length; i += 1) {
+      const hit = bucket[i] === target;
+      this.steps.push(demoStep("查找链", `比较链上第 ${i + 1} 个结点 ${bucket[i]}`, hit ? `找到 ${target}，查找成功，比较 ${i + 1} 次。` : `${bucket[i]} 不是 ${target}，继续看下一个链结点。`, "拉链法成功 ASL 是链内位置的平均值。", hashChainVisual(buckets, index, this.chainMetrics(buckets, buckets.flat().length, collisions))));
+      if (hit) return;
+    }
+    this.steps.push(demoStep("查找失败", `桶 ${index} 链扫描完`, `桶 ${index} 中没有 ${target}，查找失败。`, `失败比较次数 = 链长 ${bucket.length}。`, hashChainVisual(buckets, index, this.chainMetrics(buckets, buckets.flat().length, collisions))));
+  }
+
+  performance(values, size) {
+    const rows = ["linear", "quadratic", "double", "random"].map((method) => this.openStats(values, method, size));
+    rows.push(this.chainStats(values, size));
+    this.steps.push(demoStep("性能分析", "同一组关键字对比冲突处理", `关键字：${values.join(", ")}，表长 m=${size}。装填因子相同，但冲突处理不同，平均探测次数和堆积程度会不同。`, "α = n / m；ASL 越小表示平均查找越快。", hashComparisonVisual(rows)));
+    this.steps.push(demoStep("性能结论", "怎么选冲突处理方法", "线性探测实现最简单但容易堆积；平方探测减轻堆积但可能探测不全；双散列通常更均匀；拉链法适合装填因子较大或需要频繁删除的场景。", "没有万能方法，考试先写清冲突处理规则，再算探测序列和 ASL。", conceptVisual([
+      { title: "线性探测", text: "相邻元素容易聚成一团。", meta: "堆积明显。", kind: "bad" },
+      { title: "双散列", text: "第二散列函数决定步长。", meta: "避免固定步长。", kind: "good" },
+      { title: "拉链法", text: "冲突转化为链表查找。", meta: "看最长链。", kind: "thread" },
+    ])));
+  }
+
+  openStats(values, method, size) {
+    const table = Array(size).fill(null);
+    let probes = 0;
+    let conflicts = 0;
+    let inserted = 0;
+    values.forEach((value) => {
+      for (let probe = 0; probe < size; probe += 1) {
+        const { index } = this.probeIndex(method, value, probe, size);
+        if (table[index] === null) {
+          table[index] = value;
+          probes += probe + 1;
+          inserted += 1;
+          return;
+        }
+        conflicts += 1;
+      }
+    });
+    return { name: this.methodName(method), alpha: (inserted / size).toFixed(2), avg: inserted ? (probes / inserted).toFixed(2) : "0.00", conflict: `${conflicts} 次冲突`, note: method === "linear" ? "可能堆积" : method === "quadratic" ? "减轻堆积" : method === "double" ? "步长随 key 变" : "依赖伪随机序列" };
+  }
+
+  chainStats(values, size) {
+    const buckets = Array.from({ length: size }, () => []);
+    let conflicts = 0;
+    values.forEach((value) => {
+      const index = this.hash(value, size);
+      if (buckets[index].length) conflicts += 1;
+      buckets[index].push(value);
+    });
+    const metrics = this.chainMetrics(buckets, values.length, conflicts);
+    const successAsl = metrics.find((item) => item.label === "成功ASL").value;
+    const longest = metrics.find((item) => item.label === "最长链").value;
+    return { name: "拉链法", alpha: (values.length / size).toFixed(2), avg: successAsl, conflict: `最长链 ${longest}`, note: "删除简单，链长决定效率" };
+  }
+}
+
+globalThis.HashLab = HashLab;
+
 class SortLab {
   constructor() { this.steps = []; this.lastSummary = "排序：等待输入"; }
   summary() { return this.lastSummary; }
@@ -1525,26 +2095,34 @@ class SortLab {
 
   quick(values) {
     const arr = [...values];
-    this.steps.push(demoStep("快速排序", "初始序列", "快速排序的核心是分区：把小于枢轴的放左边，大于枢轴的放右边。", "分区后 pivot 的最终位置确定。", barVisual(arr)));
+    const fixed = {};
+    this.steps.push(demoStep("快速排序", "初始序列", "快速排序的核心不是简单交换，而是围绕 pivot 做一趟分区：小的放左边，大的放右边。", "分区后 pivot 的最终位置确定，递归处理左右区间。", quickVisual(arr, 0, arr.length - 1, arr.length - 1, -1, -1, fixed)));
     const partition = (low, high) => {
       const pivot = arr[high];
       let i = low - 1;
-      this.steps.push(demoStep("快速排序", `选择 pivot=${pivot}`, `对子区间 [${low}, ${high}] 分区。`, "扫描 j，维护 <= pivot 的区域。", barVisual(arr, { [high]: "rotate" })));
+      this.steps.push(demoStep("快速排序", `选择 pivot=${pivot}`, `对子区间 [${low}, ${high}] 分区。pivot 先放在最右侧，j 从 low 扫到 high-1。`, "维护：a[low..i] <= pivot，a[i+1..j-1] > pivot。", quickVisual(arr, low, high, high, i, low, fixed)));
       for (let j = low; j < high; j += 1) {
+        this.steps.push(demoStep("快速排序", `比较 a[${j}] 与 pivot`, `${arr[j]} ${arr[j] <= pivot ? "<=" : ">"} pivot ${pivot}。`, "j 是扫描指针，i 是小元素区的右边界。", quickVisual(arr, low, high, high, i, j, fixed)));
         if (arr[j] <= pivot) {
           i += 1;
           [arr[i], arr[j]] = [arr[j], arr[i]];
-          this.steps.push(demoStep("快速排序", `${arr[i]} 进入左区`, "当前元素不大于 pivot，交换到左侧小元素区。", "i 左侧表示 <= pivot 的元素。", barVisual(arr, { [i]: "good", [j]: "active", [high]: "rotate" })));
+          this.steps.push(demoStep("快速排序", `${arr[i]} 进入左区`, i === j ? "当前元素已经在小元素区边界，不需要跨位置交换。" : `交换 a[${i}] 与 a[${j}]，把不大于 pivot 的元素放进左区。`, "a[low..i] 都不大于 pivot。", quickVisual(arr, low, high, high, i, j, fixed)));
         } else {
-          this.steps.push(demoStep("快速排序", `${arr[j]} 留在右区`, "当前元素大于 pivot，暂时留在右侧大元素区。", "大于 pivot 的元素不交换。", barVisual(arr, { [j]: "active", [high]: "rotate" })));
+          this.steps.push(demoStep("快速排序", `${arr[j]} 留在右区`, "当前元素大于 pivot，不交换，继续让它留在大元素区。", "a[i+1..j] 暂时都大于 pivot。", quickVisual(arr, low, high, high, i, j, fixed)));
         }
       }
       [arr[i + 1], arr[high]] = [arr[high], arr[i + 1]];
-      this.steps.push(demoStep("快速排序", `pivot 放到 ${i + 1}`, "pivot 左边都不大于它，右边都不小于它，因此 pivot 位置最终确定。", "分区完成：pivotIndex = i + 1。", barVisual(arr, { [i + 1]: "good" })));
+      fixed[i + 1] = true;
+      this.steps.push(demoStep("快速排序", `pivot 放到 ${i + 1}`, "把 pivot 与 a[i+1] 交换。此时 pivot 左边都不大于它，右边都不小于它，所以这个位置最终确定。", "分区完成：pivotIndex = i + 1。", quickVisual(arr, low, high, i + 1, i, high, fixed)));
       return i + 1;
     };
     const quickSort = (low, high) => {
-      if (low >= high) return;
+      if (low > high) return;
+      if (low === high) {
+        fixed[low] = true;
+        this.steps.push(demoStep("快速排序", `单元素区间 [${low}, ${high}]`, "区间只有一个元素，不需要分区，位置直接确定。", "递归边界：low >= high。", quickVisual(arr, low, high, low, low, low, fixed)));
+        return;
+      }
       const pivotIndex = partition(low, high);
       quickSort(low, pivotIndex - 1);
       quickSort(pivotIndex + 1, high);
@@ -1572,22 +2150,29 @@ class SortLab {
       let largest = i;
       const left = i * 2 + 1;
       const right = i * 2 + 2;
+      const compareStates = { [i]: "active" };
+      if (left < n) compareStates[left] = "path";
+      if (right < n) compareStates[right] = "path";
+      this.steps.push(demoStep("堆排序", `比较父节点 a[${i}] 和孩子`, "堆排序把数组看成完全二叉树：左孩子 2i+1，右孩子 2i+2。大根堆要求父节点不小于左右孩子。", "大根堆性质：a[i] >= a[2i+1] 且 a[i] >= a[2i+2]。", heapVisual(arr, n, compareStates)));
       if (left < n && arr[left] > arr[largest]) largest = left;
       if (right < n && arr[right] > arr[largest]) largest = right;
-      this.steps.push(demoStep("堆排序", `调整以 ${i} 为根的子树`, "比较父节点和左右孩子，最大值必须上浮到子树根。", "大根堆：parent >= children。", barVisual(arr, { [i]: "active", [left]: left < n ? "path" : "", [right]: right < n ? "path" : "" })));
       if (largest !== i) {
         [arr[i], arr[largest]] = [arr[largest], arr[i]];
-        this.steps.push(demoStep("堆排序", `交换 ${i} 与 ${largest}`, "较大的孩子上浮，继续向下调整被换下去的元素。", "heapify 可能沿一条路径继续。", barVisual(arr, { [i]: "rotate", [largest]: "rotate" })));
+        this.steps.push(demoStep("堆排序", `交换 a[${i}] 与 a[${largest}]`, "较大的孩子上浮到子树根，被换下去的元素还可能破坏下面的堆，所以要继续向下调整。", "heapify 可能沿一条路径继续。", heapVisual(arr, n, { [i]: "rotate", [largest]: "rotate" })));
         heapify(n, largest);
+      } else {
+        this.steps.push(demoStep("堆排序", `以 a[${i}] 为根已经满足堆`, "父节点已经不小于左右孩子，这棵子树不用交换。", "局部满足大根堆后，继续处理前面的非叶子节点。", heapVisual(arr, n, { [i]: "good" })));
       }
     };
-    this.steps.push(demoStep("堆排序", "初始序列", "先从最后一个非叶子节点开始向前建大根堆。", "最后一个非叶子：floor(n/2)-1。", barVisual(arr)));
+    this.steps.push(demoStep("堆排序", "数组映射成完全二叉树", "堆排序不是只看数组柱子，而是把数组按层序看成完全二叉树。先从最后一个非叶子节点开始向前建大根堆。", "最后一个非叶子：floor(n/2)-1；孩子下标：2i+1、2i+2。", heapVisual(arr, arr.length)));
     for (let i = Math.floor(arr.length / 2) - 1; i >= 0; i -= 1) heapify(arr.length, i);
+    this.steps.push(demoStep("堆排序", "大根堆建立完成", "现在堆顶 a[0] 是当前无序区最大值。接下来每趟把堆顶交换到无序区末尾，再重新调整剩余堆。", "选择排序思想：每趟确定一个最大值。", heapVisual(arr, arr.length, { 0: "good" })));
     for (let end = arr.length - 1; end > 0; end -= 1) {
       [arr[0], arr[end]] = [arr[end], arr[0]];
-      this.steps.push(demoStep("堆排序", `最大值放到末尾 ${end}`, "堆顶最大值与当前无序区末尾交换，末尾元素进入最终有序区。", "每趟确定一个最大值。", barVisual(arr, { [end]: "good", 0: "rotate" })));
+      this.steps.push(demoStep("堆排序", `最大值放到末尾 ${end}`, "堆顶最大值与当前无序区末尾交换，末尾元素进入最终有序区，不再参与后续 heapify。", "有序区从数组右端向左扩展。", heapVisual(arr, end, { [end]: "good", 0: "rotate" })));
       heapify(end, 0);
     }
+    this.steps.push(demoStep("堆排序", "排序完成", "所有元素都已经从大根堆中依次取出，数组升序排列。", "堆排序时间 O(nlogn)，空间 O(1)，通常不稳定。", heapVisual(arr, 0, Object.fromEntries(arr.map((_, index) => [index, "good"])))));
   }
 
   merge(values) {
@@ -1626,36 +2211,76 @@ class SortLab {
       return;
     }
     const max = Math.max(...arr, 0);
-    this.steps.push(demoStep("基数排序", "初始序列", "最低位优先 LSD 基数排序按个位、十位、百位依次分配到 0..9 号桶，再按桶序收集。", "时间 O(d(n+r))，空间 O(n+r)，稳定。", barVisual(arr)));
+    this.steps.push(demoStep("基数排序", "初始序列和 10 个桶", "最低位优先 LSD 基数排序不是比较大小，而是按个位、十位、百位依次分配到 0..9 号桶，再按桶序收集。", "桶号 = floor(key / exp) mod 10；每趟分配和收集都必须稳定。", radixVisual(arr, Array.from({ length: 10 }, () => []), 1)));
     for (let exp = 1; Math.floor(max / exp) > 0; exp *= 10) {
       const buckets = Array.from({ length: 10 }, () => []);
-      arr.forEach((value) => buckets[Math.floor(value / exp) % 10].push(value));
-      const cards = buckets.map((bucket, index) => ({ title: `桶 ${index}`, text: bucket.length ? bucket.join(", ") : "空", meta: `按 ${exp === 1 ? "个位" : exp === 10 ? "十位" : `${exp} 位`} 分配`, kind: bucket.length ? "path" : "" }));
-      this.steps.push(demoStep("基数排序", `按 ${exp === 1 ? "个位" : exp === 10 ? "十位" : `${exp} 位`} 分配`, "保持原有相对次序放入对应桶，这是基数排序稳定的关键。", "桶号 = floor(key / exp) mod 10。", conceptVisual(cards)));
-      let cursor = 0;
-      buckets.forEach((bucket) => {
-        bucket.forEach((value) => { arr[cursor++] = value; });
+      this.steps.push(demoStep("基数排序", `准备按${radixDigitLabel(exp)}分配`, `这一轮只看每个数的${radixDigitLabel(exp)}，其它位暂时不比较。`, "低位优先 LSD：先排低位，再排高位。", radixVisual(arr, buckets, exp)));
+      arr.forEach((value, index) => {
+        const digit = Math.floor(value / exp) % 10;
+        buckets[digit].push(value);
+        this.steps.push(demoStep("基数排序", `${value} 放入桶 ${digit}`, `${value} 的${radixDigitLabel(exp)}是 ${digit}，所以进入 ${digit} 号桶。桶内追加到末尾，保证稳定性。`, "稳定性关键：同一桶内保持原数组的先后顺序。", radixVisual(arr, buckets, exp, digit, "distribute", index)));
       });
-      this.steps.push(demoStep("基数排序", "按桶序收集", "从 0 号桶到 9 号桶依次收集，完成一位关键字的排序。", "LSD 必须保证每趟分配/收集稳定。", barVisual(arr, Object.fromEntries(arr.map((_, index) => [index, "good"])))));
+      let cursor = 0;
+      const collected = [];
+      buckets.forEach((bucket) => {
+        bucket.forEach((value) => {
+          arr[cursor++] = value;
+          collected.push(value);
+        });
+        if (bucket.length) {
+          this.steps.push(demoStep("基数排序", `收集桶 ${buckets.indexOf(bucket)}`, "从 0 号桶到 9 号桶依次收集，当前桶内仍按进入顺序取出。", "收集顺序固定为 0 -> 1 -> ... -> 9。", radixVisual(arr, buckets, exp, buckets.indexOf(bucket), "collect", -1, collected)));
+        }
+      });
+      this.steps.push(demoStep("基数排序", `${radixDigitLabel(exp)}处理完成`, `按${radixDigitLabel(exp)}分配和收集后，数组对当前位已经有序。继续处理更高一位。`, "LSD 必须保证每趟分配/收集稳定。", radixVisual(arr, buckets, exp, -1, "collect", -1, collected)));
     }
   }
 
   external(values) {
-    this.steps.push(demoStep("外部排序", "为什么需要外部排序", "当待排序文件大于内存时，不能一次性装入内存，只能先生成若干初始归并段，再做多路归并。", "外部排序考 I/O 次数、归并趟数、初始归并段数量。", conceptVisual([
-      { title: "初始归并段", text: "把能装入内存的一段记录内部排序后写回磁盘。", meta: `示例可视作 ${values.length} 条记录。`, kind: "active" },
-      { title: "多路归并", text: "每趟把 k 个有序段合成 1 个更长有序段。", meta: "k 越大，归并趟数越少。", kind: "rotate" },
-      { title: "I/O 主导", text: "外部排序时间主要花在读写外存，而不是 CPU 比较。", meta: "考研常问。", kind: "bad" },
-    ])));
-    this.steps.push(demoStep("外部排序", "败者树优化 k 路归并", "k 路归并时，每次需要从 k 个段当前记录中选最小值。败者树把比较历史保存下来，使每取出一个记录只需 O(log k) 次比较。", "败者树：叶子是各归并段当前记录，内部节点保存比较失败者，根附近得到胜者。", conceptVisual([
-      { title: "普通选择", text: "每次从 k 个候选中线性找最小。", meta: "O(k)。", kind: "path" },
-      { title: "败者树", text: "只沿胜者路径更新比较结果。", meta: "O(log k)。", kind: "good" },
-      { title: "适用场景", text: "多路平衡归并，减少 CPU 比较成本。", meta: "不减少磁盘读写总量。", kind: "thread" },
-    ])));
-    this.steps.push(demoStep("外部排序", "归并趟数公式", "若初始归并段个数为 r，每趟做 k 路归并，则归并趟数约为 ceil(log_k r)。置换选择排序可以生成更长初始归并段，从源头减少 r。", "趟数 s = ceil(log_k r)；总读写量常按 2 * 文件页数 * (s + 初始生成) 估算。", conceptVisual([
-      { title: "增加 k", text: "提高归并路数，减少归并趟数。", meta: "受缓冲区数量限制。", kind: "active" },
-      { title: "减少 r", text: "用置换选择生成更长初始归并段。", meta: "平均段长约 2M。", kind: "good" },
-      { title: "最终目标", text: "减少外存读写趟数。", meta: "外部排序核心。", kind: "rotate" },
-    ])));
+    const memorySize = 3;
+    const mergeWay = 2;
+    const initialRunCount = Math.ceil(values.length / memorySize);
+    const mergePassCount = Math.ceil(Math.log(Math.max(initialRunCount, 1)) / Math.log(mergeWay));
+    const runs = [];
+    this.steps.push(demoStep("外部排序", "内存放不下，先生成初始归并段", `本例有 ${values.length} 条记录，假设内存一次只能装 ${memorySize} 条，所以会先切成 ${initialRunCount} 个初始归并段。`, `外部排序核心：r=${initialRunCount} 个初始归并段，k=${mergeWay} 路归并，归并趟数 s≈ceil(log_${mergeWay} ${initialRunCount})=${mergePassCount}。`, externalVisual([{ label: "原始文件 F", values }], [], [], 0, `内存容量 M=${memorySize}，准备生成初始归并段`)));
+    for (let start = 0; start < values.length; start += memorySize) {
+      const chunk = values.slice(start, start + memorySize);
+      const sorted = [...chunk].sort((a, b) => a - b);
+      runs.push(sorted);
+      this.steps.push(demoStep("外部排序", `生成归并段 R${runs.length}`, `读入 ${chunk.join(", ")}，在内存中排成 ${sorted.join(", ")}，再写回磁盘成为一个初始归并段。`, "每个初始归并段内部有序，但段与段之间还没有整体有序。", externalVisual(runs, [], [], runs.length - 1, "初始归并段生成")));
+    }
+
+    let pass = 1;
+    let currentRuns = runs.map((run) => [...run]);
+    while (currentRuns.length > 1) {
+      const nextRuns = [];
+      for (let start = 0; start < currentRuns.length; start += mergeWay) {
+        const group = currentRuns.slice(start, start + mergeWay).map((run) => [...run]);
+        const pointers = Array(group.length).fill(0);
+        const output = [];
+        this.steps.push(demoStep("外部排序", `第 ${pass} 趟：归并 ${group.length} 个段`, "每个输入缓冲区只装当前段的段头记录，每次从这些段头里选最小值写入输出缓冲区。", "二路归并示例：k=2；真实外排可用多路归并和败者树优化选择。", externalVisual(group, group.map((run, index) => ({ label: `R${start + index + 1} 段头`, value: run[0], active: false })), output, -1, `第 ${pass} 趟归并`)));
+        while (pointers.some((pointer, index) => pointer < group[index].length)) {
+          let winner = -1;
+          for (let index = 0; index < group.length; index += 1) {
+            if (pointers[index] >= group[index].length) continue;
+            if (winner === -1 || group[index][pointers[index]] < group[winner][pointers[winner]]) winner = index;
+          }
+          output.push(group[winner][pointers[winner]]);
+          pointers[winner] += 1;
+          const buffers = group.map((run, index) => ({
+            label: `R${start + index + 1} 段头`,
+            value: run[pointers[index]],
+            active: index === winner,
+            done: pointers[index] >= run.length,
+          }));
+          this.steps.push(demoStep("外部排序", `输出最小值 ${output[output.length - 1]}`, `比较各输入缓冲区段头，选择最小值 ${output[output.length - 1]} 写入输出缓冲区，然后对应段指针后移。`, "普通 k 路归并每次找最小可 O(k)，败者树可降到 O(log k)。", externalVisual(group, buffers, output, winner, `第 ${pass} 趟：选择段头最小值`)));
+        }
+        nextRuns.push(output);
+        this.steps.push(demoStep("外部排序", `形成新归并段 R${nextRuns.length}`, `本组归并完成，输出缓冲区写回磁盘，形成更长的有序归并段：${output.join(", ")}。`, "每完成一趟，归并段数量大约缩小为 ceil(r/k)。", externalVisual(nextRuns, [], output, nextRuns.length - 1, `第 ${pass} 趟完成一个新段`)));
+      }
+      currentRuns = nextRuns;
+      pass += 1;
+    }
+    this.steps.push(demoStep("外部排序", "外部排序完成", `最终只剩一个全局有序归并段：${currentRuns[0].join(", ")}。`, `本例 r=${runs.length}，k=${mergeWay}，归并趟数 s≈ceil(log_${mergeWay} ${runs.length})=${mergePassCount}。数据越多，外部排序的段和缓冲区变化越明显。`, externalVisual(currentRuns, [], currentRuns[0], 0, "最终有序文件")));
   }
 }
 
@@ -1665,6 +2290,7 @@ const labs = {
   btree: new BTreeLab(),
   threaded: new ThreadedTreeLab(),
   search: new SearchLab(),
+  hash: new HashLab(),
   sort: new SortLab(),
 };
 
@@ -1731,17 +2357,17 @@ const MODULES = [
     category: "多路查找树",
     title: "B 树 / B+ 树",
     short: "插入/删除、分裂、借位、合并、叶链",
-    intro: "选择 B 树或 B+ 树后可手动插入、删除。演示用“最多 3 个关键字”简化节点容量，重点看分裂、借位、合并、根收缩和 B+ 叶链范围查询。",
+    intro: "选择 B 树或 B+ 树后可手动插入、删除。演示用“最多 3 个关键字”简化节点容量，重点看 B 树中位数上升、B+ 树孩子最大值边界、借位、合并和叶链范围查询。",
     lab: labs.btree,
     controls: renderBTreeControls,
-    notes: ["B 树分裂时中间关键字上升到父节点；删除内部关键字常用前驱/后继替换。", "B 树删除下降前要保证孩子关键字数够：能借位先借位，不能借再合并。", "B+ 树内部节点只做索引，记录都在叶子层；删除后要刷新分隔关键字。", "B+ 树叶子链让范围查询从起点叶开始顺序扫描。"],
+    notes: ["B 树分裂时中间关键字上升到父节点；删除内部关键字常用前驱/后继替换。", "B 树删除下降前要保证孩子关键字数够：能借位先借位，不能借再合并。", "B+ 树内部节点保存边界值：第 i 个关键字表示第 i 个孩子子树的最大关键字，记录仍只在叶子层。", "B+ 树每个叶子对应一个最大值边界区间，叶子链让范围查询从起点叶开始顺序扫描。"],
     cases: [
       { title: "B/B+ 树考点总览", desc: "m 阶约束、区别、口诀", run: () => labs.btree.overview() },
       { title: "B 树根分裂", desc: "10,20,5,6 触发根分裂", run: () => labs.btree.sequence("B 树根分裂", "btree", [10,20,5,6]) },
       { title: "B 树连续分裂", desc: "多层下降与子节点分裂", run: () => labs.btree.sequence("B 树连续分裂", "btree", [10,20,5,6,12,30,7,17,3,4,2]) },
-      { title: "B 树删叶节点", desc: "删除叶子且不下溢", run: () => labs.btree.sequenceOps("B 树删除叶节点", "btree", [10,20,5,6,12,30,7,17].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 30 })) },
+      { title: "B 树删叶节点", desc: "删除叶子且不下溢", run: () => labs.btree.sequenceOps("B 树删除叶节点", "btree", [10,20,5,6,12,30,7,17].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 5 })) },
       { title: "B 树删内部节点", desc: "前驱/后继替换", run: () => labs.btree.sequenceOps("B 树删除内部节点", "btree", [10,20,5,6,12,30,7,17].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 10 })) },
-      { title: "B 树借位", desc: "删除前从兄弟借关键字", run: () => labs.btree.sequenceOps("B 树删除借位", "btree", [10,20,5,6,12,30,7,17,3,4].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 6 })) },
+      { title: "B 树借位", desc: "删 30：左兄弟 [12,17] 够借", run: () => labs.btree.sequenceOps("B 树删除借位", "btree", [10,20,5,6,12,30,7,17].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 30 })) },
       { title: "B 树合并 / 根收缩", desc: "连续删除触发合并", run: () => labs.btree.sequenceOps("B 树合并与根收缩", "btree", [10,20,5,6,12,30,7,17].map((value) => ({ type: "insert", value })).concat([{ type: "delete", value: 6 }, { type: "delete", value: 7 }, { type: "delete", value: 5 }])) },
       { title: "B+ 树叶节点链", desc: "分裂后形成叶链", run: () => labs.btree.sequence("B+ 树叶节点链", "bplus", [8,15,2,20,5,11,25,30]) },
       { title: "B+ 树叶删借位", desc: "删除后向兄弟借位", run: () => labs.btree.sequenceOps("B+ 树叶删借位", "bplus", [8,15,2,20,5,11,25,30,18].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 2 })) },
@@ -1765,6 +2391,25 @@ const MODULES = [
     ],
   },
   {
+    id: "hash-table",
+    category: "查找大类",
+    title: "Hash 散列表",
+    short: "开放地址、拉链法、冲突处理、性能分析",
+    intro: "围绕考研散列表重点：散列函数、冲突处理、开放地址四种探测序列、拉链法、装填因子和平均查找长度。",
+    lab: labs.hash,
+    controls: renderHashControls,
+    notes: ["开放地址法在表内继续探测空槽：线性探测易堆积，平方探测减轻堆积，双散列用第二散列函数控制步长。", "拉链法把同义词挂到同一个桶后面，冲突变成链表查找，删除更方便。", "性能分析核心是装填因子 α=n/m、成功 ASL、失败 ASL、冲突次数和最长链。", "做题先写出 h(key)，再按冲突处理规则逐个列探测序列。"],
+    cases: [
+      { title: "Hash 考点总览", desc: "开放地址、拉链、ASL", run: () => labs.hash.run([18,29,40,51,8,19], 51, "overview", 11) },
+      { title: "线性探测堆积", desc: "18,29,40,51...", run: () => labs.hash.run([18,29,40,51,8,19], 51, "linear", 11) },
+      { title: "平方探测", desc: "+1²,-1²,+2²...", run: () => labs.hash.run([18,29,40,51,8,19], 51, "quadratic", 11) },
+      { title: "双散列", desc: "H+iH2", run: () => labs.hash.run([18,29,40,51,8,19], 51, "double", 11) },
+      { title: "伪随机探测", desc: "按伪随机增量试探", run: () => labs.hash.run([18,29,40,51,8,19], 51, "random", 11) },
+      { title: "拉链法冲突", desc: "同义词挂链", run: () => labs.hash.run([18,29,40,51,8,19], 51, "chaining", 11) },
+      { title: "性能分析对比", desc: "α、ASL、冲突次数", run: () => labs.hash.run([18,29,40,51,8,19], 51, "performance", 11) },
+    ],
+  },
+  {
     id: "sorting",
     category: "排序大类",
     title: "排序算法总览",
@@ -1784,7 +2429,7 @@ const MODULES = [
       { title: "堆排序", desc: "建大根堆，选择最大", run: () => labs.sort.run([4,10,3,5,1,8], "heap") },
       { title: "二路归并排序", desc: "稳定，O(n) 辅助空间", run: () => labs.sort.run([38,27,43,3,9,82,10], "merge") },
       { title: "基数排序", desc: "个位/十位分配收集", run: () => labs.sort.run([170,45,75,90,802,24,2,66], "radix") },
-      { title: "外部排序考点", desc: "多路归并、败者树、趟数", run: () => labs.sort.run([12,5,18,7,2,16], "external") },
+      { title: "外部排序考点", desc: "12 条记录，多趟归并", run: () => labs.sort.run(CONFIG.sortExternalExample, "external") },
     ],
   },
 ];
@@ -1900,11 +2545,45 @@ function renderSearchControls() {
   });
 }
 
+function renderHashControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>人工构造散列表</h3>
+      <p>建议表长取素数；平方探测案例常用 4k+3 型素数，例如 11。</p>
+      <input id="hashKeys" class="wide-input" value="18,29,40,51,8,19">
+      <div class="input-row"><input id="hashTarget" type="number" value="51"><input id="hashSize" type="number" value="11"></div>
+      <div class="select-row"><select id="hashMethod">
+        <option value="linear">开放地址：线性探测</option>
+        <option value="quadratic">开放地址：平方探测</option>
+        <option value="double">开放地址：双散列</option>
+        <option value="random">开放地址：伪随机探测</option>
+        <option value="chaining">拉链法</option>
+        <option value="performance">性能分析对比</option>
+        <option value="overview">考点总览</option>
+      </select></div>
+      <div class="button-row"><button id="hashRun" class="primary-btn">开始演示</button></div>
+    </section>
+    <section class="block">
+      <h3>指标说明</h3>
+      <p>α=n/m 表示装填因子。开放地址看平均探测次数；拉链法看成功 ASL 和最长链。</p>
+    </section>`;
+  document.querySelector("#hashRun").addEventListener("click", () => {
+    try {
+      const values = parseNumberList(document.querySelector("#hashKeys").value, 18);
+      const target = Number(document.querySelector("#hashTarget").value);
+      const size = Number(document.querySelector("#hashSize").value);
+      if (!Number.isInteger(target)) throw new Error("目标值必须是整数。 ");
+      if (!Number.isInteger(size) || size < 3) throw new Error("表长必须是不小于 3 的整数。 ");
+      useLabSteps(labs.hash.run(values, target, document.querySelector("#hashMethod").value, size));
+    } catch (error) { showToast(error.message); }
+  });
+}
+
 function renderSortControls() {
   els.controlArea.innerHTML = `
     <section class="block">
       <h3>人工排序</h3>
-      <p>建议输入 5 到 10 个非负整数。除基数排序外，多数算法也能演示一般正整数序列。</p>
+      <p>建议输入 5 到 12 个非负整数。外部排序建议多给一点数据，才能看出初始归并段和多趟归并。</p>
       <input id="sortArray" class="wide-input" value="9,4,6,2,8">
       <div class="select-row"><select id="sortMethod">
         <option value="overview">考点总览</option>
@@ -1921,6 +2600,11 @@ function renderSortControls() {
       </select></div>
       <div class="button-row"><button id="sortRun" class="primary-btn">开始排序</button></div>
     </section>`;
+  document.querySelector("#sortMethod").addEventListener("change", (event) => {
+    if (event.target.value === "external") {
+      document.querySelector("#sortArray").value = CONFIG.sortExternalExample.join(",");
+    }
+  });
   document.querySelector("#sortRun").addEventListener("click", () => {
     try {
       const values = parseNumberList(document.querySelector("#sortArray").value, 14);
