@@ -3,91 +3,139 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>查找与排序交互实验台</title>
+  <title>408 计算机科学实验工作台</title>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-  <main class="course-shell">
-    <header class="hero">
-      <div class="hero-main">
-        <p class="eyebrow">Interactive Data Structures Lab</p>
-        <h1>查找与排序交互实验台</h1>
-        <p class="hero-copy">目录负责切换知识点，实验台负责现场操作。每个模块都有人工输入、动态步骤、关键不变量和推荐案例，适合课堂边讲边演示。</p>
-      </div>
-      <div class="hero-rule">
-        <span>讲解主线</span>
-        <strong>输入 → 变化 → 原因</strong>
-        <small>不只看结果，重点看每一步为什么这样做。</small>
-      </div>
-    </header>
+<body class="research-console-page">
+  <header class="research-topbar">
+    <a class="research-brand" href="index.html" aria-label="408 计算机科学实验工作台首页">
+      <span>408</span>
+      <strong>计算机科学实验工作台</strong>
+    </a>
+    <nav class="research-nav" aria-label="课程实验域导航">
+      <a href="data-structure.html">数据结构</a>
+      <a href="computer-organization.html">组成原理</a>
+      <a href="operating-system.html">操作系统</a>
+      <a href="computer-network.html">计算机网络</a>
+    </nav>
+  </header>
 
-    <nav id="moduleTabs" class="module-tabs" aria-label="知识点目录"></nav>
+  <main class="research-shell">
+    <section class="research-hero" aria-labelledby="homeTitle">
+      <div class="hero-identification">
+        <p class="research-kicker">四门核心课 · 交互实验总入口</p>
+        <h1 id="homeTitle">408 关键流程实验总控台</h1>
+        <p>以实验协议组织数据结构、组成原理、操作系统与计算机网络的关键过程。公开入口只指向可交互实验或建设中协议，适合课堂投屏和课后复盘。</p>
+      </div>
+      <dl class="hero-ledger" aria-label="全局实验概览">
+        <div><dt>当前合集</dt><dd>408 考研</dd></div>
+        <div><dt>课程数量</dt><dd>4 门</dd></div>
+        <div><dt>可演示实验</dt><dd>13 个</dd></div>
+        <div><dt>公开入口</dt><dd>网页实验</dd></div>
+      </dl>
+    </section>
 
-    <section class="lab-grid">
-      <aside class="panel control-panel">
-        <div class="panel-head">
-          <p id="moduleCategory" class="eyebrow small">Topic</p>
-          <h2 id="moduleTitle">加载中</h2>
-          <p id="moduleIntro" class="module-intro"></p>
-        </div>
-        <div id="controlArea" class="control-area"></div>
-        <section class="block quick-block">
-          <h3>推荐演示</h3>
-          <p>案例只负责快速带入，不替代人工输入。你可以先跑案例，再继续手动操作。</p>
-          <div id="caseList" class="case-list"></div>
+    <section class="domain-grid" aria-label="408 实验域状态">
+      <a class="domain-cell is-current" href="data-structure.html">
+        <span class="domain-code">数据</span>
+        <strong>数据结构</strong>
+        <em>查找 / 排序 / 树 / 图</em>
+        <span class="domain-state">7 个可演示</span>
+      </a>
+      <a class="domain-cell" href="computer-organization.html">
+        <span class="domain-code">组成</span>
+        <strong>组成原理</strong>
+        <em>系统概述 / 数据表示 / 存储 / 中央处理器</em>
+        <span class="domain-state">6 个可演示</span>
+      </a>
+      <a class="domain-cell" href="operating-system.html">
+        <span class="domain-code">系统</span>
+        <strong>操作系统</strong>
+        <em>进程 / 内存 / 文件 / 输入输出</em>
+        <span class="domain-state pending">暂未开发</span>
+      </a>
+      <a class="domain-cell" href="computer-network.html">
+        <span class="domain-code">网络</span>
+        <strong>计算机网络</strong>
+        <em>网络层 / 传输层 / 链路层</em>
+        <span class="domain-state pending">暂未开发</span>
+      </a>
+    </section>
+
+    <section class="console-layout home-console" aria-label="实验总控信息">
+      <aside class="console-rail" aria-label="当前实验队列">
+        <section class="rail-panel">
+          <div class="panel-label">当前可讲</div>
+          <ol class="queue-list">
+            <li><span>一</span><strong>查找算法总览</strong><em>数据结构导学</em></li>
+            <li><span>二</span><strong>平衡树修复</strong><em>旋转与重染色</em></li>
+            <li><span>三</span><strong>整机部件协同</strong><em>组成原理先导</em></li>
+            <li><span>四</span><strong>浮点与运算器</strong><em>位级状态变化</em></li>
+          </ol>
+        </section>
+        <section class="rail-panel log-panel">
+          <div class="panel-label">目录说明</div>
+          <p><time>全局</time> 所有入口统一为课程、章节和实验。</p>
+          <p><time>路径</time> 公开页面只指向网页实验或待开发节点。</p>
         </section>
       </aside>
 
-      <section class="panel stage-panel">
-        <div class="stage-head">
+      <section class="protocol-board" aria-label="课程实验协议总览">
+        <div class="board-head">
           <div>
-            <p class="eyebrow small">Live Visualization</p>
-            <h2 id="stageTitle">等待操作</h2>
-          </div>
-          <div class="metric-row">
-            <span id="stepCounter">0 / 0 步</span>
-            <span id="stateSummary">空状态</span>
+            <p class="research-kicker">课程实验目录</p>
+            <h2>课程实验域总览</h2>
           </div>
         </div>
-        <div class="canvas-wrap">
-          <div id="visualStage" class="visual-stage"></div>
-        </div>
-        <div class="player">
-          <button id="prevBtn" class="mini-btn">上一步</button>
-          <button id="playBtn" class="primary-btn">播放本次操作</button>
-          <button id="nextBtn" class="mini-btn">下一步</button>
-          <label class="speed-label">速度 <input id="speed" type="range" min="1" max="5" value="3"></label>
-          <div id="stepDots" class="step-dots"></div>
-        </div>
+        <article class="protocol-section">
+          <header class="protocol-head">
+            <div><span class="protocol-code">总目录</span><h3>课程实验清单</h3></div>
+            <span class="protocol-state is-partial">部分可演示</span>
+          </header>
+          <div class="protocol-table" role="list" aria-label="课程实验域列表">
+            <a class="protocol-row is-recommended" href="data-structure.html" role="listitem">
+              <span class="protocol-id">数据结构</span>
+              <span class="protocol-main"><strong>数据结构实验域</strong><em>已接入查找、排序、线索二叉树等可运行协议。</em></span>
+              <span class="protocol-metric">7 个可演示</span>
+              <span class="protocol-action">打开</span>
+            </a>
+            <a class="protocol-row" href="computer-organization.html" role="listitem">
+              <span class="protocol-id">组成原理</span>
+              <span class="protocol-main"><strong>组成原理实验域</strong><em>已接入系统概述和数据表示与运算，继续规划存储系统、中央处理器、输入输出的过程实验。</em></span>
+              <span class="protocol-metric">6 个可演示</span>
+              <span class="protocol-action">打开</span>
+            </a>
+            <a class="protocol-row" href="operating-system.html" role="listitem">
+              <span class="protocol-id">操作系统</span>
+              <span class="protocol-main"><strong>操作系统实验域</strong><em>规划调度、同步、页面置换、地址转换等状态实验。</em></span>
+              <span class="protocol-metric">已规划</span>
+              <span class="protocol-action">打开</span>
+            </a>
+            <a class="protocol-row" href="computer-network.html" role="listitem">
+              <span class="protocol-id">计算机网络</span>
+              <span class="protocol-main"><strong>计算机网络实验域</strong><em>规划路由转发、传输控制连接状态、窗口与拥塞控制协议实验。</em></span>
+              <span class="protocol-metric">已规划</span>
+              <span class="protocol-action">打开</span>
+            </a>
+          </div>
+        </article>
       </section>
 
-      <aside class="panel explain-panel">
-        <section class="explain-card">
-          <p id="stepTag" class="step-tag">STEP</p>
-          <h2 id="stepTitle">等待演示</h2>
-          <p id="stepText">请选择目录，然后输入数据开始演示。</p>
-          <div id="formula" class="formula">关键公式或不变量会显示在这里。</div>
+      <aside class="console-rail" aria-label="全局观测约束">
+        <section class="rail-panel observation-panel">
+          <div class="panel-label">观察规则</div>
+          <dl class="observation-list">
+            <div><dt>流程</dt><dd>输入 -> 状态 -> 结论</dd></div>
+            <div><dt>层级</dt><dd>课程 -> 章节 -> 实验</dd></div>
+            <div><dt>状态</dt><dd>可演示 / 已规划 / 待开发</dd></div>
+          </dl>
         </section>
-        <section class="note-card">
-          <h3>本节要点</h3>
-          <ul id="moduleNotes"></ul>
-        </section>
-        <section class="note-card compact">
-          <h3>图例</h3>
-          <div class="legend-grid">
-            <span><i class="dot active"></i>当前访问</span>
-            <span><i class="dot path"></i>路径 / 区间</span>
-            <span><i class="dot good"></i>已确定</span>
-            <span><i class="dot bad"></i>冲突 / 失衡</span>
-            <span><i class="dot rotate"></i>旋转 / 分裂</span>
-            <span><i class="dot thread"></i>线索 / 链接</span>
-          </div>
+        <section class="rail-panel note-panel">
+          <div class="panel-label">教师备注</div>
+          <p>课堂使用时先从实验域进入，再选择章节协议。未接入内容保持建设中状态，不伪装成可用资源。</p>
         </section>
       </aside>
     </section>
   </main>
-
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="app.js"></script>
 </body>
 </html>

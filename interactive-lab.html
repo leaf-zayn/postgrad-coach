@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>408 实验运行台</title>
+  <link rel="stylesheet" href="lab.css">
+</head>
+<body class="lab-console-page">
+  <header class="lab-topbar">
+    <a id="labBrand" class="lab-brand" href="data-structure.html"><span id="labBrandCode">数据</span><strong id="labBrandText">数据结构实验工作台</strong></a>
+    <nav class="lab-nav" aria-label="实验运行导航">
+      <a href="index.html">总控台</a>
+      <a id="labProtocolLink" href="data-structure.html">协议清单</a>
+    </nav>
+  </header>
+  <main class="course-shell">
+    <header class="hero">
+      <div class="hero-main">
+        <p id="labHeroKicker" class="eyebrow">实验运行台</p>
+        <h1 id="labHeroTitle">实验加载中</h1>
+        <p id="labHeroCopy" class="hero-copy">本页只展示当前实验。返回目录后可以选择其他实验。</p>
+      </div>
+      <section class="hero-rule knowledge-panel" aria-labelledby="knowledgeTitle">
+        <span>知识点讲解</span>
+        <strong id="knowledgeTitle">当前实验</strong>
+        <small id="knowledgeText">进入实验后，这里会说明本实验要讲清楚的核心知识点。</small>
+        <ul id="knowledgeList" class="knowledge-list"></ul>
+      </section>
+    </header>
+
+    <nav id="moduleTabs" class="module-tabs" aria-label="实验切换" hidden></nav>
+
+    <section class="lab-grid">
+      <aside class="panel control-panel">
+        <div class="panel-head">
+          <p id="moduleCategory" class="eyebrow small">实验主题</p>
+          <h2 id="moduleTitle">加载中</h2>
+          <p id="moduleIntro" class="module-intro"></p>
+        </div>
+        <div id="controlArea" class="control-area"></div>
+        <section class="block quick-block">
+          <h3>推荐演示</h3>
+          <p>案例只负责快速带入，不替代人工输入。你可以先跑案例，再继续手动操作。</p>
+          <div id="caseList" class="case-list"></div>
+        </section>
+      </aside>
+
+      <section class="panel stage-panel">
+        <div class="stage-head">
+          <div>
+            <p class="eyebrow small">动态演示区</p>
+            <h2 id="stageTitle">等待操作</h2>
+          </div>
+          <div class="metric-row">
+            <span id="stepCounter">0 / 0 步</span>
+            <span id="stateSummary">空状态</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <div id="visualStage" class="visual-stage"></div>
+        </div>
+        <div class="player">
+          <button id="prevBtn" class="mini-btn">上一步</button>
+          <button id="playBtn" class="primary-btn">播放本次操作</button>
+          <button id="nextBtn" class="mini-btn">下一步</button>
+          <label class="speed-label">速度 <input id="speed" type="range" min="1" max="5" value="3"></label>
+          <div id="stepDots" class="step-dots"></div>
+        </div>
+      </section>
+
+      <aside class="panel explain-panel">
+        <section class="explain-card">
+          <p id="stepTag" class="step-tag">步骤</p>
+          <h2 id="stepTitle">等待演示</h2>
+          <p id="stepText">请选择目录，然后输入数据开始演示。</p>
+          <div id="formula" class="formula">关键公式或不变量会显示在这里。</div>
+        </section>
+        <section class="note-card">
+          <h3>本节要点</h3>
+          <ul id="moduleNotes"></ul>
+        </section>
+        <section class="note-card compact">
+          <h3>图例</h3>
+          <div id="legendGrid" class="legend-grid">
+            <span><i class="dot active"></i>当前访问</span>
+            <span><i class="dot path"></i>路径 / 区间</span>
+            <span><i class="dot good"></i>已确定</span>
+            <span><i class="dot bad"></i>冲突 / 失衡</span>
+            <span><i class="dot rotate"></i>旋转 / 分裂</span>
+            <span><i class="dot thread"></i>线索 / 链接</span>
+          </div>
+        </section>
+      </aside>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="lab.js"></script>
+</body>
+</html>

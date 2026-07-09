@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>数据结构实验目录 - 408 交互实验台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="research-console-page compact-course-page">
+  <header class="research-topbar">
+    <a class="research-brand" href="index.html" aria-label="返回 408 计算机科学实验工作台首页">
+      <span>408</span>
+      <strong>计算机科学实验工作台</strong>
+    </a>
+    <nav class="research-nav" aria-label="课程实验域导航">
+      <a class="is-active" href="data-structure.html">数据结构</a>
+      <a href="computer-organization.html">组成原理</a>
+      <a href="operating-system.html">操作系统</a>
+      <a href="computer-network.html">计算机网络</a>
+    </nav>
+  </header>
+
+  <main class="research-shell">
+    <section class="console-layout" aria-label="数据结构实验目录">
+      <section class="protocol-board" aria-label="数据结构实验清单">
+        <div class="board-head">
+          <div>
+            <h1 id="dsTitle">数据结构实验目录</h1>
+            <p>按章节选择实验，进入后再看动态演示。</p>
+          </div>
+        </div>
+
+        <details id="ds-search" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第一组</span>
+              <h3>查找</h3>
+            </div>
+            <span class="protocol-state is-partial">5 个可进入</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <a class="protocol-row is-recommended" href="interactive-lab.html?module=searching" role="listitem">
+              <span class="protocol-id">实验一</span>
+              <span class="protocol-main"><strong>查找算法总览</strong><em>目标：观察顺序查找、折半查找和散列查找中候选集合如何变化。</em></span>
+              <span class="protocol-metric">compare / path</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=avl-tree" role="listitem">
+              <span class="protocol-id">实验二</span>
+              <span class="protocol-main"><strong>AVL 树</strong><em>目标：演示插入、删除、平衡因子回溯和四类旋转。</em></span>
+              <span class="protocol-metric">height / BF</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=red-black-tree" role="listitem">
+              <span class="protocol-id">实验三</span>
+              <span class="protocol-main"><strong>红黑树</strong><em>目标：观察重染色、单旋、双旋如何修复红黑性质。</em></span>
+              <span class="protocol-metric">color / height</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=b-tree" role="listitem">
+              <span class="protocol-id">实验四</span>
+              <span class="protocol-main"><strong>B 树 / B+ 树</strong><em>目标：演示多路查找树的分裂、借位、合并和叶链查询。</em></span>
+              <span class="protocol-metric">split / merge</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=hash-table" role="listitem">
+              <span class="protocol-id">实验五</span>
+              <span class="protocol-main"><strong>哈希表</strong><em>目标：展示冲突处理、装填因子和平均查找长度的关系。</em></span>
+              <span class="protocol-metric">collision / ASL</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+          </div>
+        </details>
+
+        <details id="ds-sort" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第二组</span>
+              <h3>排序</h3>
+            </div>
+            <span class="protocol-state is-partial">1 个可进入</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <a class="protocol-row is-recommended" href="interactive-lab.html?module=sorting" role="listitem">
+              <span class="protocol-id">实验六</span>
+              <span class="protocol-main"><strong>排序算法总览</strong><em>目标：对比插入、交换、选择、归并、基数和外部排序的过程特征。</em></span>
+              <span class="protocol-metric">pass / invariant</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验七</span><span class="protocol-main"><strong>快速排序</strong><em>目标：展示枢轴划分、左右区间递归和一趟排序后的有序边界。</em></span><span class="protocol-metric">pivot / partition</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验八</span><span class="protocol-main"><strong>堆排序</strong><em>目标：演示建堆、下坠调整和堆顶交换后的区间变化。</em></span><span class="protocol-metric">heap / adjust</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验九</span><span class="protocol-main"><strong>归并排序</strong><em>目标：展示分治拆分、两路归并和临时数组写回过程。</em></span><span class="protocol-metric">merge / run</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十</span><span class="protocol-main"><strong>基数排序</strong><em>目标：观察按位分配、收集和稳定性如何影响最终顺序。</em></span><span class="protocol-metric">bucket / digit</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="ds-tree" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第三组</span>
+              <h3>树与二叉树</h3>
+            </div>
+            <span class="protocol-state is-partial">1 个可进入</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十一</span><span class="protocol-main"><strong>二叉树遍历</strong><em>目标：对比递归、非递归和层序遍历中的栈、队列状态。</em></span><span class="protocol-metric">stack / queue</span><span class="protocol-action muted">待开发</span></div>
+            <a class="protocol-row" href="interactive-lab.html?module=threaded-tree" role="listitem">
+              <span class="protocol-id">实验十二</span>
+              <span class="protocol-main"><strong>线索二叉树</strong><em>目标：演示中序线索化、前驱后继和无栈遍历。</em></span>
+              <span class="protocol-metric">thread / successor</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十三</span><span class="protocol-main"><strong>哈夫曼树</strong><em>目标：展示权值合并、编码生成和带权路径长度变化。</em></span><span class="protocol-metric">weight / WPL</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="ds-graph" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第四组</span>
+              <h3>图</h3>
+            </div>
+            <span class="protocol-state is-queued">待开发</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十四</span><span class="protocol-main"><strong>DFS / BFS</strong><em>目标：展示访问序列、栈队列变化和连通分量。</em></span><span class="protocol-metric">visited / frontier</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十五</span><span class="protocol-main"><strong>最短路径</strong><em>目标：演示 Dijkstra 和 Floyd 中距离表如何被更新。</em></span><span class="protocol-metric">dist / relax</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十六</span><span class="protocol-main"><strong>最小生成树</strong><em>目标：观察 Prim 和 Kruskal 的候选边集合变化。</em></span><span class="protocol-metric">edge / cut</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

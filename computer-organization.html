@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>组成原理实验工作台 - 408 交互实验台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="research-console-page compact-course-page">
+  <header class="research-topbar">
+    <a class="research-brand" href="index.html" aria-label="返回 408 计算机科学实验工作台首页">
+      <span>408</span>
+      <strong>计算机科学实验工作台</strong>
+    </a>
+    <nav class="research-nav" aria-label="课程实验域导航">
+      <a href="data-structure.html">数据结构</a>
+      <a class="is-active" href="computer-organization.html">组成原理</a>
+      <a href="operating-system.html">操作系统</a>
+      <a href="computer-network.html">计算机网络</a>
+    </nav>
+  </header>
+
+  <main class="research-shell">
+    <section class="console-layout" aria-label="组成原理实验目录">
+      <section class="protocol-board" aria-label="组成原理实验清单">
+        <div class="board-head">
+          <div>
+            <h1 id="coTitle">组成原理实验目录</h1>
+            <p>按章节选择实验，进入后再看动态演示。</p>
+          </div>
+        </div>
+
+        <details id="co-overview" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第零组</span>
+              <h3>计算机系统概述</h3>
+            </div>
+            <span class="protocol-state is-partial">1 个可进入</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <a class="protocol-row is-recommended" href="interactive-lab.html?module=co-hardware-flow" role="listitem">
+              <span class="protocol-id">实验零</span>
+              <span class="protocol-main"><strong>整机部件协同过程</strong><em>目标：用示例程序 y=a*b+c 串起主存指令表、CPU 部件、寄存器和数据通路。</em><ol class="protocol-steps"><li>右侧查看主存中的指令和数据，先确定 PC 当前指向哪条指令。</li><li>左侧观察 PC、MAR、MDR、IR、CU、ACC、ALU 等部件哪个正在工作。</li><li>按“取指、译码、执行”逐拍高亮通路，最后看 y 写回主存。</li></ol></span>
+              <span class="protocol-metric">先导</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+          </div>
+        </details>
+
+        <details id="co-data" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第一组</span>
+              <h3>数据表示与运算</h3>
+            </div>
+            <span class="protocol-state is-partial">5 个可进入</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <a class="protocol-row is-recommended" href="interactive-lab.html?module=co-radix" role="listitem">
+              <span class="protocol-id">实验一</span>
+              <span class="protocol-main"><strong>二进制转换与机器数编码</strong><em>目标：围绕二进制讲清楚整数和小数的进制转换，再进入机器数编码。</em><ol class="protocol-steps"><li>输入十进制整数或小数，重点展示二进制结果。</li><li>整数部分用除基取余，小数部分用乘基取整。</li><li>用二进制分组得到八进制和十六进制；若是整数，再说明用几位二进制位存它。</li></ol></span>
+              <span class="protocol-metric">入门</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=co-complement" role="listitem">
+              <span class="protocol-id">实验二</span>
+              <span class="protocol-main"><strong>补码加减与溢出判定</strong><em>目标：把加法、减法、进位、溢出和符号位放到同一张位图里讲清楚。</em><ol class="protocol-steps"><li>把两个操作数写成指定宽度的补码。</li><li>从最低位开始逐列相加，观察进位如何向高位传播。</li><li>对比进位标志、溢出标志、零标志和符号标志，判断结果是否可信。</li></ol></span>
+              <span class="protocol-metric">基础</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=co-alu" role="listitem">
+              <span class="protocol-id">实验三</span>
+              <span class="protocol-main"><strong>加法器与算术逻辑单元控制</strong><em>目标：解释硬件如何用同一套部件完成加、减、与、或、异或。</em><ol class="protocol-steps"><li>选择两个操作数和运算类型，显示控制信号。</li><li>如果是减法，演示“第二个操作数取反再加一”。</li><li>观察结果位和标志位，说明控制信号如何决定数据路径。</li></ol></span>
+              <span class="protocol-metric">基础</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=co-float" role="listitem">
+              <span class="protocol-id">实验四</span>
+              <span class="protocol-main"><strong>单精度浮点编码</strong><em>目标：把浮点数拆成符号、阶码和尾数，解释为什么小数不一定能精确表示。</em><ol class="protocol-steps"><li>输入一个十进制小数，转成单精度位串。</li><li>拆出符号位、阶码字段和尾数字段。</li><li>用偏置值还原真实阶码，观察存储值和输入值的差异。</li></ol></span>
+              <span class="protocol-metric">进阶</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+            <a class="protocol-row" href="interactive-lab.html?module=co-float-add" role="listitem">
+              <span class="protocol-id">实验五</span>
+              <span class="protocol-main"><strong>浮点加减过程</strong><em>目标：演示浮点加减不是直接相加，而是先对阶，再运算尾数。</em><ol class="protocol-steps"><li>拆开两个单精度数，比较阶码大小。</li><li>把小阶的尾数右移，对齐到大阶。</li><li>执行尾数加减，再规格化和舍入，得到最终位串。</li></ol></span>
+              <span class="protocol-metric">进阶</span>
+              <span class="protocol-action">进入实验</span>
+            </a>
+          </div>
+        </details>
+
+        <details id="co-memory" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第二组</span>
+              <h3>存储系统</h3>
+            </div>
+            <span class="protocol-state is-queued">待开发</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验六</span><span class="protocol-main"><strong>存储层次访问路径</strong><em>目标：让学生理解为什么同一次访存可能经过多层硬件。</em><ol class="protocol-steps"><li>输入一次读地址请求，先从处理器发出访问。</li><li>依次检查寄存器、快速缓存、主存和外存。</li><li>记录命中层级和访问代价，比较不同层级的速度差异。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验七</span><span class="protocol-main"><strong>主存读写与刷新</strong><em>目标：比较静态存储单元和动态存储单元的读写过程。</em><ol class="protocol-steps"><li>选择一个存储单元，观察地址译码和数据线变化。</li><li>执行读操作和写操作，比较单元状态如何改变。</li><li>加入刷新周期，解释动态存储单元为什么需要定期恢复电荷。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验八</span><span class="protocol-main"><strong>多模块交叉存储</strong><em>目标：展示连续地址如何分布到多个存储模块，并解释并行访问收益。</em><ol class="protocol-steps"><li>设置模块数量和访问地址序列。</li><li>把每个地址分配到对应存储模块。</li><li>标出模块冲突和并行访问位置，计算实际吞吐变化。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled is-recommended" role="listitem" aria-disabled="true"><span class="protocol-id">实验九</span><span class="protocol-main"><strong>快速缓存地址拆分与映射</strong><em>目标：把一个主存地址拆成标记、组号和块内地址。</em><ol class="protocol-steps"><li>输入主存地址、块大小和组数。</li><li>按位拆分地址字段，定位应该访问的缓存组。</li><li>比较直接映射、组相联和全相联的查找差异。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十</span><span class="protocol-main"><strong>快速缓存替换过程</strong><em>目标：用一串访问地址观察命中、未命中和替换决策。</em><ol class="protocol-steps"><li>输入访问序列，逐次定位缓存位置。</li><li>未命中时比较近期最少使用、先进先出和随机策略。</li><li>统计命中次数、替换次数和命中率。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十一</span><span class="protocol-main"><strong>快速缓存写策略</strong><em>目标：比较写直达、写回、写分配和非写分配对状态的影响。</em><ol class="protocol-steps"><li>选择写命中或写未命中的场景。</li><li>观察缓存行、主存和脏位如何变化。</li><li>比较不同策略下的数据一致性和写入次数。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="co-instruction" class="protocol-section" open>
+          <summary class="protocol-head"><div><span class="protocol-code">第三组</span><h3>指令系统</h3></div><span class="protocol-state is-queued">待开发</span></summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十二</span><span class="protocol-main"><strong>指令格式与扩展操作码</strong><em>目标：理解操作码位数和地址码位数如何限制指令数量。</em><ol class="protocol-steps"><li>设置指令字长和地址字段个数。</li><li>调整操作码位数，观察可编码指令数变化。</li><li>引入扩展操作码，解释为什么短地址指令可以换来更多操作种类。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十三</span><span class="protocol-main"><strong>寻址方式与有效地址生成</strong><em>目标：把立即、直接、间接、变址、相对和堆栈寻址放到一张地址计算图里。</em><ol class="protocol-steps"><li>选择寻址方式并输入寄存器、位移量和内存内容。</li><li>按规则一步步形成有效地址。</li><li>定位最终操作数，比较各种寻址方式的访问次数。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十四</span><span class="protocol-main"><strong>程序语句到机器指令</strong><em>目标：把选择、循环和赋值语句转成寄存器操作和跳转过程。</em><ol class="protocol-steps"><li>选择一段简单语句，生成对应的指令序列。</li><li>逐条执行，观察条件判断、跳转和寄存器更新。</li><li>对比高级语言结构和机器级流程的差异。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十五</span><span class="protocol-main"><strong>函数调用与栈帧变化</strong><em>目标：观察调用、传参、返回地址保存和局部变量分配。</em><ol class="protocol-steps"><li>输入一次函数调用和参数。</li><li>观察栈顶移动、返回地址入栈和局部空间建立。</li><li>执行返回过程，恢复调用者现场。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="co-cpu" class="protocol-section" open>
+          <summary class="protocol-head"><div><span class="protocol-code">第四组</span><h3>中央处理器</h3></div><span class="protocol-state is-queued">待开发</span></summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十六</span><span class="protocol-main"><strong>指令周期状态机</strong><em>目标：把取指、译码、执行、访存、写回串成状态流。</em><ol class="protocol-steps"><li>输入一条简单指令，显示程序计数器和指令寄存器。</li><li>逐拍移动到不同状态，观察关键寄存器变化。</li><li>总结每个状态完成的硬件动作。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled is-recommended" role="listitem" aria-disabled="true"><span class="protocol-id">实验十七</span><span class="protocol-main"><strong>单总线数据通路</strong><em>目标：解释为什么同一时刻只能有一个部件把数据送上总线。</em><ol class="protocol-steps"><li>选择寄存器传送任务，标出源部件和目标部件。</li><li>按节拍打开输出门、总线和输入门。</li><li>观察每拍只能传一次数据，并统计完成一条指令所需节拍。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十八</span><span class="protocol-main"><strong>专用数据通路</strong><em>目标：对比单总线结构，观察并行通路如何减少等待。</em><ol class="protocol-steps"><li>选择同一条指令，分别放入单总线和专用通路。</li><li>观察多个部件是否能同时传送数据。</li><li>比较节拍数和控制信号复杂度。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验十九</span><span class="protocol-main"><strong>硬布线控制器</strong><em>目标：把指令译码、节拍信号和条件信号映射到控制信号矩阵。</em><ol class="protocol-steps"><li>输入当前指令和节拍。</li><li>查看译码器、节拍发生器和条件信号。</li><li>点亮本拍需要发出的控制信号。</li></ol></span><span class="protocol-metric">高阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十</span><span class="protocol-main"><strong>微程序控制器</strong><em>目标：用微指令解释控制信号从哪里来。</em><ol class="protocol-steps"><li>选择一条机器指令，定位微程序入口。</li><li>逐条读取微指令，展开控制字段和下地址字段。</li><li>比较微程序控制和硬布线控制的灵活性与速度。</li></ol></span><span class="protocol-metric">高阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled is-recommended" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十一</span><span class="protocol-main"><strong>五段流水线与冲突处理</strong><em>目标：观察多条指令重叠执行时为什么会暂停、转发或清空。</em><ol class="protocol-steps"><li>输入一组指令，放入取指、译码、执行、访存、写回五段。</li><li>检测结构冲突、数据冲突和控制冲突。</li><li>选择暂停、数据转发或清空策略，比较总周期数。</li></ol></span><span class="protocol-metric">高阶</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="co-bus" class="protocol-section" open>
+          <summary class="protocol-head"><div><span class="protocol-code">第五组</span><h3>总线系统</h3></div><span class="protocol-state is-queued">待开发</span></summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十二</span><span class="protocol-main"><strong>总线性能指标计算</strong><em>目标：把总线宽度、频率和传输周期转成有效传输率。</em><ol class="protocol-steps"><li>输入总线宽度、时钟频率和一次传输的周期数。</li><li>计算理论传输率和实际有效传输率。</li><li>改变参数，观察哪个因素最影响吞吐。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十三</span><span class="protocol-main"><strong>总线仲裁过程</strong><em>目标：解释多个设备同时请求总线时如何决定谁先使用。</em><ol class="protocol-steps"><li>让多个设备同时发出请求。</li><li>选择链式、计数器或集中式仲裁方式。</li><li>观察授权信号流向和优先级变化。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十四</span><span class="protocol-main"><strong>同步与异步总线定时</strong><em>目标：比较按统一时钟传输和按握手信号传输的差异。</em><ol class="protocol-steps"><li>选择同步或异步方式，设置设备响应速度。</li><li>观察地址、数据、读写控制和应答信号的时间关系。</li><li>比较等待周期和传输完成条件。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="co-io" class="protocol-section" open>
+          <summary class="protocol-head"><div><span class="protocol-code">第六组</span><h3>输入输出系统</h3></div><span class="protocol-state is-queued">待开发</span></summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十五</span><span class="protocol-main"><strong>程序查询方式</strong><em>目标：观察处理器反复查询设备状态时的忙等开销。</em><ol class="protocol-steps"><li>设置设备准备时间和查询间隔。</li><li>让处理器循环读取状态寄存器。</li><li>统计等待次数，说明为什么查询方式会浪费处理器时间。</li></ol></span><span class="protocol-metric">基础</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled is-recommended" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十六</span><span class="protocol-main"><strong>中断响应与现场保护</strong><em>目标：展示设备请求如何打断当前程序，又如何恢复回来。</em><ol class="protocol-steps"><li>当前程序运行时，设备发出中断请求。</li><li>保存断点和现场，转入中断服务程序。</li><li>服务结束后恢复现场，回到原程序继续执行。</li></ol></span><span class="protocol-metric">进阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十七</span><span class="protocol-main"><strong>多重中断优先级</strong><em>目标：解释多个中断同时出现时如何屏蔽、嵌套和返回。</em><ol class="protocol-steps"><li>设置多个设备的优先级和屏蔽字。</li><li>在服务一个中断时触发更高优先级请求。</li><li>观察嵌套顺序、返回顺序和现场栈变化。</li></ol></span><span class="protocol-metric">高阶</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled is-recommended" role="listitem" aria-disabled="true"><span class="protocol-id">实验二十八</span><span class="protocol-main"><strong>直接存储器访问</strong><em>目标：说明大块数据传输为什么可以减少处理器参与。</em><ol class="protocol-steps"><li>设置外设、内存起始地址和传输长度。</li><li>控制器申请总线并接管批量传输。</li><li>传输完成后通知处理器，比较查询、中断和直接存储器访问的处理器占用。</li></ol></span><span class="protocol-metric">高阶</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

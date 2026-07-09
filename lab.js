@@ -2,6 +2,7 @@ const CONFIG = {
   speedDelay: { 1: 1400, 2: 1050, 3: 760, 4: 500, 5: 320 },
   toastMs: 2400,
   maxInputItems: 36,
+  coFractionDigits: 12,
   sortExternalExample: [37, 12, 89, 5, 64, 28, 73, 41, 9, 56, 18, 92],
   bTreeMaxKeys: 3,
   bTreeMinKeys: 1,
@@ -28,6 +29,17 @@ const COLORS = {
 };
 
 const els = {
+  labBrand: document.querySelector("#labBrand"),
+  labBrandCode: document.querySelector("#labBrandCode"),
+  labBrandText: document.querySelector("#labBrandText"),
+  labProtocolLink: document.querySelector("#labProtocolLink"),
+  labHeroKicker: document.querySelector("#labHeroKicker"),
+  labHeroTitle: document.querySelector("#labHeroTitle"),
+  labHeroCopy: document.querySelector("#labHeroCopy"),
+  knowledgeTitle: document.querySelector("#knowledgeTitle"),
+  knowledgeText: document.querySelector("#knowledgeText"),
+  knowledgeList: document.querySelector("#knowledgeList"),
+  legendGrid: document.querySelector("#legendGrid"),
   moduleTabs: document.querySelector("#moduleTabs"),
   moduleCategory: document.querySelector("#moduleCategory"),
   moduleTitle: document.querySelector("#moduleTitle"),
@@ -49,6 +61,23 @@ const els = {
   formula: document.querySelector("#formula"),
   moduleNotes: document.querySelector("#moduleNotes"),
   toast: document.querySelector("#toast"),
+};
+
+const COURSE_META = {
+  ds: {
+    code: "数据",
+    brand: "数据结构实验工作台",
+    protocolHref: "data-structure.html",
+    protocolLabel: "返回目录",
+    course: "数据结构",
+  },
+  co: {
+    code: "组成",
+    brand: "组成原理实验工作台",
+    protocolHref: "computer-organization.html",
+    protocolLabel: "返回目录",
+    course: "组成原理",
+  },
 };
 
 const app = {
@@ -548,6 +577,860 @@ function conceptVisual(cards) {
   return `<div class="concept-grid">${cards.map((card) => `<section class="concept-card ${card.kind || ""}"><strong>${escapeHtml(card.title)}</strong><p>${escapeHtml(card.text)}</p><small>${escapeHtml(card.meta || "")}</small></section>`).join("")}</div>`;
 }
 
+function normalizeCoWidth(width) {
+  const value = Number(width);
+  if (![4, 8, 16, 32].includes(value)) throw new Error("位宽仅支持 4、8、16、32。 ");
+  return value;
+}
+
+function coMask(width) {
+  return (1n << BigInt(width)) - 1n;
+}
+
+function coSignedRange(width) {
+  const min = -(2 ** (width - 1));
+  const max = 2 ** (width - 1) - 1;
+  return { min, max };
+}
+
+function coUnsignedRange(width) {
+  return { min: 0, max: 2 ** width - 1 };
+}
+
+function coToUnsigned(value, width) {
+  return BigInt(value) & coMask(width);
+}
+
+function coBitsOfUnsigned(unsigned, width) {
+  return (BigInt(unsigned) & coMask(width)).toString(2).padStart(width, "0");
+}
+
+function coSignedFromUnsigned(unsigned, width) {
+  const signBit = 1n << BigInt(width - 1);
+  const modulo = 1n << BigInt(width);
+  const value = BigInt(unsigned) & coMask(width);
+  return Number((value & signBit) ? value - modulo : value);
+}
+
+function coParseInteger(selector, label) {
+  const value = Number(document.querySelector(selector).value);
+  if (!Number.isInteger(value)) throw new Error(`${label} 必须是整数。 `);
+  if (Math.abs(value) > 2 ** 31) throw new Error(`${label} 过大，建议控制在 32 位整数范围内。 `);
+  return value;
+}
+
+function coParseDecimal(selector, label) {
+  const value = Number(document.querySelector(selector).value);
+  if (!Number.isFinite(value)) throw new Error(`${label} 必须是有限十进制数。 `);
+  if (Math.abs(value) > 2 ** 20) throw new Error(`${label} 过大，建议控制在课堂演示范围内。 `);
+  return value;
+}
+
+function coParseWidth(selector) {
+  return normalizeCoWidth(document.querySelector(selector).value);
+}
+
+function coSignMagnitudeBits(value, width) {
+  const max = 2 ** (width - 1) - 1;
+  if (value < -max || value > max) return null;
+  const sign = value < 0 ? "1" : "0";
+  const magnitude = Math.abs(value).toString(2).padStart(width - 1, "0");
+  return sign + magnitude;
+}
+
+function coOnesComplementBits(value, width) {
+  const signMagnitude = coSignMagnitudeBits(value, width);
+  if (!signMagnitude) return null;
+  if (value >= 0) return signMagnitude;
+  return "1" + signMagnitude.slice(1).replace(/[01]/g, (bit) => bit === "0" ? "1" : "0");
+}
+
+function coBiasedBits(value, width) {
+  const { min, max } = coSignedRange(width);
+  if (value < min || value > max) return null;
+  return coBitsOfUnsigned(BigInt(value + 2 ** (width - 1)), width);
+}
+
+function coFormatDigit(value) {
+  return value.toString(16).toUpperCase();
+}
+
+function coFormatRadixValue(value, base, maxDigits = CONFIG.coFractionDigits) {
+  const sign = value < 0 ? "-" : "";
+  const absValue = Math.abs(value);
+  const integerPart = Math.floor(absValue);
+  let fractionPart = absValue - integerPart;
+  let fractionText = "";
+  let terminated = true;
+  for (let index = 0; index < maxDigits && fractionPart > 1e-12; index += 1) {
+    fractionPart *= base;
+    const digit = Math.floor(fractionPart + 1e-12);
+    fractionText += coFormatDigit(digit);
+    fractionPart -= digit;
+  }
+  if (fractionPart > 1e-12) terminated = false;
+  const integerText = integerPart.toString(base).toUpperCase();
+  return `${sign}${integerText}${fractionText ? `.${fractionText}` : ""}${terminated ? "" : "..."}`;
+}
+
+function coFractionTrace(value, base, maxSteps = 6) {
+  let fraction = Math.abs(value) - Math.floor(Math.abs(value));
+  const steps = [];
+  for (let index = 0; index < maxSteps && fraction > 1e-12; index += 1) {
+    const multiplied = fraction * base;
+    const digit = Math.floor(multiplied + 1e-12);
+    steps.push(`${fraction.toFixed(6)} × ${base} = ${multiplied.toFixed(6)}，取 ${coFormatDigit(digit)}`);
+    fraction = multiplied - digit;
+  }
+  if (!steps.length) return "没有小数部分。";
+  return steps.join("；");
+}
+
+function coBitCells(bits, states = {}) {
+  return String(bits).split("").map((bit, index) => `<span class="co-bit ${states[index] || ""}"><b>${bit}</b><i>${index}</i></span>`).join("");
+}
+
+function coBitRow(label, bits, caption = "", states = {}) {
+  const content = bits ? `<div class="co-bits" style="--bit-count:${bits.length}">${coBitCells(bits, states)}</div>` : `<div class="co-unavailable">超出该编码可表示范围</div>`;
+  return `<div class="co-bit-row"><strong>${escapeHtml(label)}</strong>${content}<em>${escapeHtml(caption)}</em></div>`;
+}
+
+function coMetrics(items) {
+  return `<div class="co-metrics">${items.map((item) => `<span><strong>${escapeHtml(item.label)}</strong>${escapeHtml(item.value)}</span>`).join("")}</div>`;
+}
+
+function coWordVisual(title, rows, metrics = [], note = "") {
+  return `<div class="co-visual"><div class="co-visual-title"><strong>${escapeHtml(title)}</strong><span>位级观察</span></div>${metrics.length ? coMetrics(metrics) : ""}<div class="co-word-table">${rows.join("")}</div>${note ? `<p class="co-note">${escapeHtml(note)}</p>` : ""}</div>`;
+}
+
+function coFlagMetrics(resultSigned, resultUnsigned, width, flags = {}) {
+  return [
+    { label: "有符号值", value: resultSigned },
+    { label: "无符号值", value: resultUnsigned },
+    { label: "进位标志", value: flags.CF ?? "-" },
+    { label: "溢出标志", value: flags.OF ?? "-" },
+    { label: "零标志", value: flags.ZF ?? "-" },
+    { label: "符号标志", value: flags.SF ?? "-" },
+    { label: "位宽", value: `${width} 位` },
+  ];
+}
+
+function coTraceAdd(unsignedA, unsignedB, width, carryIn = 0) {
+  const aBits = coBitsOfUnsigned(unsignedA, width).split("").reverse().map(Number);
+  const bBits = coBitsOfUnsigned(unsignedB, width).split("").reverse().map(Number);
+  const result = [];
+  const carries = [carryIn];
+  for (let index = 0; index < width; index += 1) {
+    const sum = aBits[index] + bBits[index] + carries[index];
+    result[index] = sum & 1;
+    carries[index + 1] = sum > 1 ? 1 : 0;
+  }
+  return {
+    resultBits: result.slice().reverse().join(""),
+    carryBits: carries.slice(0, width).reverse().join(""),
+    carryOut: carries[width],
+    carries,
+  };
+}
+
+function coAdderVisual(title, aBits, bBits, trace, metrics, activeLsb = -1) {
+  const activeIndex = activeLsb < 0 ? -1 : aBits.length - 1 - activeLsb;
+  const states = activeIndex < 0 ? {} : { [activeIndex]: "active" };
+  return coWordVisual(title, [
+    coBitRow("进位输入", trace.carryBits, "每一列进入该位的进位", states),
+    coBitRow("操作数甲", aBits, "被加数", states),
+    coBitRow("操作数乙", bBits, "实际进入加法器的操作数", states),
+    coBitRow("结果", trace.resultBits, "低位逐列相加后的结果", states),
+  ], metrics, `最高位进位输出 = ${trace.carryOut}`);
+}
+
+const CO_FLOAT32 = new Float32Array(1);
+const CO_UINT32 = new Uint32Array(CO_FLOAT32.buffer);
+
+function coFloatBitsFromNumber(value) {
+  CO_FLOAT32[0] = Number(value);
+  return CO_UINT32[0] >>> 0;
+}
+
+function coFloatFromBits(bits) {
+  CO_UINT32[0] = Number(bits) >>> 0;
+  return CO_FLOAT32[0];
+}
+
+function coHex32(bits) {
+  return `0x${(Number(bits) >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+}
+
+function coDecodeFloat32(bits) {
+  const value = Number(bits) >>> 0;
+  const sign = value >>> 31;
+  const exponent = (value >>> 23) & 0xff;
+  const fraction = value & 0x7fffff;
+  const fractionBits = fraction.toString(2).padStart(23, "0");
+  const exponentBits = exponent.toString(2).padStart(8, "0");
+  const bitsText = value.toString(2).padStart(32, "0");
+  const signText = sign ? "负数" : "正数";
+  let kind = "normal";
+  let formula = `(-1)^${sign} × 1.尾数 × 2^${exponent - 127}`;
+  let mantissaInt = (1 << 23) + fraction;
+  if (exponent === 0 && fraction === 0) {
+    kind = "zero";
+    formula = `${sign ? "-" : "+"}0`;
+    mantissaInt = 0;
+  } else if (exponent === 0) {
+    kind = "subnormal";
+    formula = `(-1)^${sign} × 0.尾数 × 2^-126`;
+    mantissaInt = fraction;
+  } else if (exponent === 255 && fraction === 0) {
+    kind = "infinity";
+    formula = `${sign ? "负" : "正"}无穷大`;
+    mantissaInt = 0;
+  } else if (exponent === 255) {
+    kind = "nan";
+    formula = "不是一个有效数值";
+    mantissaInt = 0;
+  }
+  return {
+    bits: value,
+    bitsText,
+    sign,
+    signText,
+    exponent,
+    exponentBits,
+    unbiased: exponent - 127,
+    fraction,
+    fractionBits,
+    kind,
+    formula,
+    mantissaInt,
+    value: coFloatFromBits(value),
+  };
+}
+
+function coFloatKindLabel(kind) {
+  return {
+    normal: "规格化数",
+    zero: "零",
+    subnormal: "非规格化数",
+    infinity: "无穷大",
+    nan: "非数值",
+  }[kind] || kind;
+}
+
+function coOperationLabel(op) {
+  return {
+    ADD: "加法",
+    SUB: "减法",
+    AND: "按位与",
+    OR: "按位或",
+    XOR: "按位异或",
+  }[op] || op;
+}
+
+function coFloatVisual(info, metrics = []) {
+  const signBits = info.bitsText.slice(0, 1);
+  const exponentBits = info.bitsText.slice(1, 9);
+  const fractionBits = info.bitsText.slice(9);
+  return `<div class="co-visual co-float-visual"><div class="co-visual-title"><strong>${coHex32(info.bits)}</strong><span>${escapeHtml(coFloatKindLabel(info.kind))}</span></div>${coMetrics(metrics)}<div class="co-float-word"><section class="sign"><strong>符号位</strong>${coBitCells(signBits)}<em>${escapeHtml(info.signText)}</em></section><section class="exponent"><strong>阶码字段</strong>${coBitCells(exponentBits)}<em>存储阶码=${info.exponent}，真实阶码=${info.unbiased}</em></section><section class="fraction"><strong>尾数字段</strong>${coBitCells(fractionBits)}<em>${escapeHtml(info.fractionBits.slice(0, 10))}...</em></section></div><p class="co-note">${escapeHtml(info.formula)}</p></div>`;
+}
+
+class CoBaseLab {
+  constructor(summary) {
+    this.lastSummary = summary;
+  }
+  summary() { return this.lastSummary; }
+  unsupported(title, text) {
+    this.lastSummary = "输入暂不支持";
+    return [demoStep("边界", title, text, "第一版只演示课堂主路径，边界值会明确提示。", conceptVisual([
+      { title: "未执行", text, meta: "暂不支持", kind: "bad" },
+      { title: "建议", text: "换成有限规格化数或较小整数后再演示。", meta: "推荐路径", kind: "path" },
+    ]))];
+  }
+}
+
+const CO_HARDWARE_INSTRUCTIONS = [
+  { address: 0, name: "取数", opcode: "000001", addrCode: "0000000101", operandAddress: 5, comment: "取数 a 至 ACC", formula: "LOAD 5: M[5] -> ACC", accAfter: "2" },
+  { address: 1, name: "乘法", opcode: "000100", addrCode: "0000000110", operandAddress: 6, comment: "乘 b 得 ab，存于 ACC", formula: "MUL 6: ACC * M[6] -> ACC", accAfter: "6" },
+  { address: 2, name: "加法", opcode: "000011", addrCode: "0000000111", operandAddress: 7, comment: "加 c 得 ab+c，存于 ACC", formula: "ADD 7: ACC + M[7] -> ACC", accAfter: "7" },
+  { address: 3, name: "存数", opcode: "000010", addrCode: "0000001000", operandAddress: 8, comment: "将 ab+c 存于主存单元", formula: "STORE 8: ACC -> M[8]", accAfter: "7" },
+  { address: 4, name: "停机", opcode: "000110", addrCode: "0000000000", operandAddress: null, comment: "停机", formula: "HALT", accAfter: "7" },
+];
+
+const CO_HARDWARE_DATA = [
+  { address: 5, bits: "0000000000000010", comment: "原始数据 a=2" },
+  { address: 6, bits: "0000000000000011", comment: "原始数据 b=3" },
+  { address: 7, bits: "0000000000000001", comment: "原始数据 c=1" },
+  { address: 8, bits: "0000000000000000", comment: "结果 y=0" },
+];
+
+const CO_HARDWARE_MICROS = [
+  { id: "pc-mar", no: "#1", phase: "取指", formula: "(PC) -> MAR", effect: "把指令地址送入 MAR" },
+  { id: "mem-mdr", no: "#3", phase: "取指", formula: "M(MAR) -> MDR", effect: "按 MAR 地址读出主存内容" },
+  { id: "mdr-ir", no: "#4", phase: "取指", formula: "(MDR) -> IR", effect: "把指令送入 IR" },
+  { id: "ir-cu", no: "#5", phase: "译码", formula: "OP(IR) -> CU", effect: "操作码送 CU 分析" },
+  { id: "ir-mar", no: "#6", phase: "执行", formula: "Ad(IR) -> MAR", effect: "地址码送 MAR" },
+  { id: "data-mdr", no: "#8", phase: "执行", formula: "M(MAR) -> MDR", effect: "读出操作数" },
+  { id: "mdr-acc", no: "#9", phase: "执行", formula: "(MDR) -> ACC", effect: "操作数写入 ACC" },
+];
+
+const CO_HARDWARE_ROUTE_LABELS = [
+  { id: "pc-mar", label: "1", x: 546, y: 352 },
+  { id: "mar-memory", label: "2", x: 670, y: 248 },
+  { id: "memory-mdr", label: "3", x: 872, y: 252 },
+  { id: "mdr-ir", label: "4", x: 604, y: 298 },
+  { id: "ir-cu", label: "5", x: 456, y: 236 },
+  { id: "ir-mar", label: "6", x: 552, y: 92 },
+  { id: "data-mdr", label: "8", x: 782, y: 234 },
+  { id: "mdr-acc", label: "9", x: 458, y: 420 },
+  { id: "acc-alu", label: "ALU", x: 164, y: 244 },
+  { id: "acc-memory", label: "写回", x: 640, y: 420 },
+];
+
+function coHardwareInstructionWord(instruction) {
+  return `${instruction.opcode} ${instruction.addrCode}`;
+}
+
+function coHardwareDataBits(snapshot, row) {
+  if (row.address === 8 && snapshot.memoryYBits) return snapshot.memoryYBits;
+  return row.bits;
+}
+
+function coHardwareDataRow(address) {
+  return CO_HARDWARE_DATA.find((row) => row.address === address) || null;
+}
+
+function coHardwareDataValue(address) {
+  const row = coHardwareDataRow(address);
+  if (!row) return "--";
+  return String(Number.parseInt(row.bits, 2));
+}
+
+function coHardwareBitsFromValue(value, width = 16) {
+  const unsigned = Number(value) >>> 0;
+  return unsigned.toString(2).padStart(width, "0").slice(-width);
+}
+
+function coHardwareSetClass(values, key, className) {
+  return new Set(values || []).has(key) ? className : "";
+}
+
+function coHardwarePathClass(snapshot, key) {
+  return [
+    "co-hw-path",
+    coHardwareSetClass(snapshot.activePaths, key, "is-active"),
+    coHardwareSetClass(snapshot.usedPaths, key, "is-used"),
+  ].filter(Boolean).join(" ");
+}
+
+function coHardwareRouteLabel(snapshot, route) {
+  return `<text class="co-hw-route-label ${coHardwareSetClass(snapshot.activePaths, route.id, "is-active")} ${coHardwareSetClass(snapshot.usedPaths, route.id, "is-used")}" x="${route.x}" y="${route.y}">${escapeHtml(route.label)}</text>`;
+}
+
+function coHardwareValue(value, fallback = "--") {
+  return escapeHtml(value === undefined || value === null || value === "" ? fallback : value);
+}
+
+function coHardwareNodeClass(snapshot, key) {
+  return [
+    "co-hw-node",
+    coHardwareSetClass(snapshot.activeParts, key, "is-active"),
+    coHardwareSetClass(snapshot.usedParts, key, "is-used"),
+  ].filter(Boolean).join(" ");
+}
+
+function coHardwareNodeValue(key, value) {
+  const text = value === undefined || value === null || value === "" ? "--" : String(value);
+  if (text.length <= 12) return text;
+  if (key === "ir") return "指令字";
+  if (key === "mdr") return text.includes(" ") ? "指令字" : "数据字";
+  return `${text.slice(0, 6)}...`;
+}
+
+function coHardwareSvgNode(snapshot, key, x, y, width, height, label, value, note = "") {
+  const valueText = coHardwareValue(coHardwareNodeValue(key, value));
+  const noteText = note ? `<text class="co-hw-node-note" x="${width / 2}" y="${height - 9}">${escapeHtml(note)}</text>` : "";
+  return `<g class="${coHardwareNodeClass(snapshot, key)}" transform="translate(${x} ${y})"><rect width="${width}" height="${height}"></rect><text class="co-hw-node-label" x="${width / 2}" y="${note ? 25 : 24}">${escapeHtml(label)}</text><text class="co-hw-node-value" x="${width / 2}" y="${note ? 48 : 45}">${valueText}</text>${noteText}</g>`;
+}
+
+function coHardwareDiagram(snapshot) {
+  return `
+    <section class="co-hw-diagram" aria-label="整机部件框图">
+      <svg class="co-hw-system" viewBox="0 0 980 500" role="img" aria-label="CPU、主存和输入输出设备的部件协同图">
+        <defs><marker id="co-hw-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"></path></marker></defs>
+        <rect class="co-hw-frame" x="36" y="34" width="540" height="410"></rect>
+        <rect class="co-hw-frame" x="622" y="34" width="270" height="410"></rect>
+        <rect class="co-hw-frame" x="918" y="34" width="48" height="410"></rect>
+        <rect class="co-hw-zone-box" x="78" y="112" width="226" height="280"></rect>
+        <rect class="co-hw-zone-box" x="336" y="112" width="196" height="280"></rect>
+        <text class="co-hw-system-title" x="306" y="78">CPU</text>
+        <text class="co-hw-system-title co-hw-memory-title" x="757" y="410">主存储器</text>
+        <text class="co-hw-system-title co-hw-io-title" x="942" y="224">I/O</text>
+        <text class="co-hw-zone-title" x="191" y="408">运算器</text>
+        <text class="co-hw-zone-title" x="434" y="408">控制器</text>
+        <path class="${coHardwarePathClass(snapshot, "pc-mar")}" d="M 480 361 H 590 V 306 H 640"></path>
+        <path class="${coHardwarePathClass(snapshot, "mar-memory")}" d="M 685 275 V 232 H 757 V 193"></path>
+        <path class="${coHardwarePathClass(snapshot, "memory-mdr")}" d="M 835 149 H 862 V 306 H 848"></path>
+        <path class="${coHardwarePathClass(snapshot, "mdr-ir")}" d="M 758 306 H 600 V 281 H 480"></path>
+        <path class="${coHardwarePathClass(snapshot, "ir-cu")}" d="M 435 252 V 226 H 417 V 213"></path>
+        <path class="${coHardwarePathClass(snapshot, "ir-mar")}" d="M 480 281 H 548 V 98 H 685 V 275"></path>
+        <path class="${coHardwarePathClass(snapshot, "data-mdr")}" d="M 757 193 V 238 H 803 V 275"></path>
+        <path class="${coHardwarePathClass(snapshot, "mdr-acc")}" d="M 803 337 V 428 H 118 V 184 H 100"></path>
+        <path class="${coHardwarePathClass(snapshot, "acc-alu")}" d="M 139 213 V 236 H 167 V 260"></path>
+        <path class="${coHardwarePathClass(snapshot, "acc-memory")}" d="M 100 184 H 58 V 428 H 803 V 337"></path>
+        ${CO_HARDWARE_ROUTE_LABELS.map((route) => coHardwareRouteLabel(snapshot, route)).join("")}
+        ${coHardwareSvgNode(snapshot, "acc", 100, 154, 78, 58, "ACC", snapshot.acc)}
+        ${coHardwareSvgNode(snapshot, "mq", 198, 154, 78, 58, "MQ", snapshot.mq)}
+        ${coHardwareSvgNode(snapshot, "alu", 126, 260, 82, 58, "ALU", snapshot.alu)}
+        ${coHardwareSvgNode(snapshot, "x", 126, 328, 82, 58, "X", snapshot.x)}
+        ${coHardwareSvgNode(snapshot, "cu", 372, 154, 90, 58, "CU", snapshot.cu)}
+        ${coHardwareSvgNode(snapshot, "ir", 390, 252, 90, 58, "IR", snapshot.ir)}
+        ${coHardwareSvgNode(snapshot, "pc", 390, 332, 90, 58, "PC", snapshot.pc)}
+        ${coHardwareSvgNode(snapshot, "memory", 655, 105, 180, 88, "存储体", snapshot.memory, "程序 + 数据")}
+        ${coHardwareSvgNode(snapshot, "mar", 640, 275, 90, 62, "MAR", snapshot.mar)}
+        ${coHardwareSvgNode(snapshot, "mdr", 758, 275, 90, 62, "MDR", snapshot.mdr)}
+      </svg>
+    </section>`;
+}
+
+function coHardwareMemoryTable(snapshot) {
+  const instructionRows = CO_HARDWARE_INSTRUCTIONS.map((instruction) => {
+    const active = snapshot.activeInstruction === instruction.address ? "is-active" : "";
+    const target = snapshot.activeDataAddress !== null && snapshot.activeDataAddress === instruction.operandAddress ? "is-linked" : "";
+    const hotOp = snapshot.hotField === "opcode" && active ? "is-hot" : "";
+    const hotAddr = snapshot.hotField === "address" && active ? "is-hot" : "";
+    const addressHint = instruction.operandAddress === null ? "无地址操作数" : `地址码 = ${instruction.operandAddress}，指向 M[${instruction.operandAddress}]`;
+    return `<tr class="${active} ${target}"><td>${instruction.address}</td><td><span class="co-word-kind">指令字</span><span class="co-op ${hotOp}">OP ${instruction.opcode}</span><span class="co-addr ${hotAddr}">AD ${instruction.addrCode}</span><small>${escapeHtml(addressHint)}</small></td><td><strong>${escapeHtml(instruction.name)}</strong><span>${escapeHtml(instruction.comment)}</span></td></tr>`;
+  }).join("");
+  const dataRows = CO_HARDWARE_DATA.map((row) => {
+    const active = snapshot.activeDataAddress === row.address ? "is-active" : "";
+    return `<tr class="is-data ${active}"><td>${row.address}</td><td><span class="co-word-kind">数据字</span><span class="co-data-word">DATA ${coHardwareDataBits(snapshot, row)}</span><small>16 位补码数据</small></td><td><span>${escapeHtml(row.address === 8 && snapshot.memoryYLabel ? snapshot.memoryYLabel : row.comment)}</span></td></tr>`;
+  }).join("");
+  return `<section class="co-hw-table" aria-label="主存指令和数据表"><p class="co-hw-format">示例指令格式：16 位指令字 = 6 位操作码 OP + 10 位地址码 AD；AD 是主存地址，不是数据值。</p><table><thead><tr><th>主存地址</th><th>主存内容</th><th>含义</th></tr></thead><tbody>${instructionRows}${dataRows}</tbody></table></section>`;
+}
+
+function coHardwareMicroList(snapshot) {
+  const micros = snapshot.microPlan || CO_HARDWARE_MICROS;
+  return `<section class="co-hw-micro" aria-label="微操作列表"><div class="co-hw-phase"><span>取指 #1~#4</span><span>分析 #5</span><span>执行 #6~#9</span></div><ol>${micros.map((micro) => {
+    const active = coHardwareSetClass(snapshot.activeMicros, micro.id, "is-active");
+    const done = coHardwareSetClass(snapshot.doneMicros, micro.id, "is-done");
+    return `<li class="${active} ${done}"><strong>${micro.no}</strong><span>${escapeHtml(micro.formula)}</span><em>${escapeHtml(micro.effect)}</em></li>`;
+  }).join("")}</ol></section>`;
+}
+
+function coHardwareFlowVisual(snapshot, metrics = []) {
+  const metricItems = metrics.length ? metrics : [
+    { label: "PC", value: coHardwareValue(snapshot.pc) },
+    { label: "当前阶段", value: snapshot.phase || "准备" },
+    { label: "当前指令", value: snapshot.instructionName || "等待取指" },
+    { label: "ACC", value: coHardwareValue(snapshot.acc) },
+  ];
+  return `<div class="co-visual co-hw-visual"><div class="co-visual-title"><strong>整机指令执行图</strong><span>${escapeHtml(snapshot.subtitle || "y = a*b + c")}</span></div>${coMetrics(metricItems)}<div class="co-hw-current"><strong>${escapeHtml(snapshot.microNo || "初")}</strong><span>${escapeHtml(snapshot.microText || "PC=0，准备取第一条指令")}</span></div><div class="co-hw-workbench">${coHardwareDiagram(snapshot)}${coHardwareMemoryTable(snapshot)}</div>${coHardwareMicroList(snapshot)}</div>`;
+}
+
+function coHardwareSnapshot(overrides = {}) {
+  return {
+    subtitle: "示例程序：y = a*b + c",
+    phase: "准备",
+    instructionName: "取数",
+    pc: "0",
+    mar: "--",
+    mdr: "--",
+    ir: "--",
+    acc: "--",
+    mq: "--",
+    x: "--",
+    alu: "--",
+    cu: "等待",
+    memory: "程序 + 数据",
+    activeInstruction: 0,
+    activeDataAddress: null,
+    activeParts: ["pc"],
+    usedParts: [],
+    activePaths: [],
+    usedPaths: [],
+    activeMicros: [],
+    doneMicros: [],
+    microPlan: null,
+    hotField: "",
+    memoryYBits: "0000000000000000",
+    memoryYLabel: "结果 y=0",
+    ...overrides,
+  };
+}
+
+function coHardwareStep(snapshot) {
+  const visual = coHardwareFlowVisual(snapshot);
+  return demoStep(snapshot.phase, snapshot.title, snapshot.text, snapshot.formula, visual);
+}
+
+class CoHardwareFlowLab extends CoBaseLab {
+  constructor() { super("等待整机指令流程"); }
+  intro() {
+    const snapshot = coHardwareSnapshot({
+      title: "整机部件协同过程",
+      text: "右侧主存表存放 5 条指令和 4 个数据单元。点击播放后，每一拍会点亮工作的部件和数据通路。",
+      formula: "课堂先记住主线：取指 -> 译码 -> 执行。",
+      activeParts: ["pc", "memory"],
+      activeInstruction: 0,
+    });
+    return coHardwareStep(snapshot);
+  }
+  run(mode = "load-detail") {
+    if (mode === "program") return this.programOverview();
+    return this.loadInstructionDetail();
+  }
+  loadInstructionDetail() {
+    this.lastSummary = "取数指令：PC=0，M[5] -> ACC";
+    return [
+      coHardwareStep(coHardwareSnapshot({ title: "初始状态", text: "PC=0，指向第一条指令所在的主存地址。此时还没有把指令取到 CPU 内部。", formula: "初：(PC)=0", microNo: "初", microText: "(PC)=0，指向第一条指令", activeParts: ["pc"], activeInstruction: 0 })),
+      coHardwareStep(coHardwareSnapshot({ phase: "取指", title: "#1 PC 的内容送入 MAR", text: "CPU 用 PC 保存下一条指令地址。第一拍把 PC 的值送入 MAR，主存接下来就知道要访问哪个地址。", formula: "#1: (PC) -> MAR，导致 (MAR)=0", microNo: "#1", microText: "(PC) -> MAR，(MAR)=0", mar: "0", activeParts: ["pc", "mar"], usedParts: ["pc"], activePaths: ["pc-mar"], activeMicros: ["pc-mar"], activeInstruction: 0 })),
+      coHardwareStep(coHardwareSnapshot({ phase: "取指", title: "#3 按 MAR 地址读主存到 MDR", text: "MAR=0，所以主存读出 0 号单元的内容：这是一条取数指令，包含操作码和地址码。", formula: "#3: M(MAR) -> MDR，(MDR)=000001 0000000101", microNo: "#3", microText: "M(0) -> MDR，读出第一条指令", mar: "0", mdr: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), activeParts: ["mar", "memory", "mdr"], usedParts: ["pc", "mar"], activePaths: ["mar-memory", "memory-mdr"], usedPaths: ["pc-mar"], activeMicros: ["mem-mdr"], doneMicros: ["pc-mar"], activeInstruction: 0 })),
+      coHardwareStep(coHardwareSnapshot({ phase: "取指", title: "#4 MDR 的内容送入 IR", text: "MDR 暂存刚从主存读出的内容。现在把这条指令送入 IR，CPU 才能开始分析它。", formula: "#4: (MDR) -> IR，(IR)=000001 0000000101", microNo: "#4", microText: "(MDR) -> IR，IR 得到完整指令", mar: "0", mdr: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), ir: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), activeParts: ["mdr", "ir"], usedParts: ["pc", "mar", "memory", "mdr"], activePaths: ["mdr-ir"], usedPaths: ["pc-mar", "mar-memory", "memory-mdr"], activeMicros: ["mdr-ir"], doneMicros: ["pc-mar", "mem-mdr"], activeInstruction: 0 })),
+      coHardwareStep(coHardwareSnapshot({ phase: "译码", title: "#5 操作码送入 CU 分析", text: "IR 中左侧 6 位是操作码。CU 分析后知道：这是一条取数指令，需要去地址 5 取操作数并送入 ACC。", formula: "#5: OP(IR) -> CU，操作码 000001 表示取数", microNo: "#5", microText: "OP(IR) -> CU，CU 判断为取数", mar: "0", mdr: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), ir: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), cu: "取数", activeParts: ["ir", "cu"], usedParts: ["pc", "mar", "memory", "mdr", "ir"], activePaths: ["ir-cu"], usedPaths: ["pc-mar", "mar-memory", "memory-mdr", "mdr-ir"], activeMicros: ["ir-cu"], doneMicros: ["pc-mar", "mem-mdr", "mdr-ir"], activeInstruction: 0, hotField: "opcode" })),
+      coHardwareStep(coHardwareSnapshot({ phase: "执行", title: "#6 地址码送入 MAR", text: "IR 中右侧地址码是 0000000101，也就是主存地址 5。执行取数指令时，先把这个地址送入 MAR。", formula: "#6: Ad(IR) -> MAR，导致 (MAR)=5", microNo: "#6", microText: "Ad(IR) -> MAR，MAR 指向 a 的地址 5", mar: "5", mdr: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), ir: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), cu: "取数", activeParts: ["ir", "mar"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu"], activePaths: ["ir-mar"], usedPaths: ["pc-mar", "mar-memory", "memory-mdr", "mdr-ir", "ir-cu"], activeMicros: ["ir-mar"], doneMicros: ["pc-mar", "mem-mdr", "mdr-ir", "ir-cu"], activeInstruction: 0, activeDataAddress: 5, hotField: "address" })),
+      coHardwareStep(coHardwareSnapshot({ phase: "执行", title: "#8 读取操作数到 MDR", text: "现在 MAR=5，主存 5 号单元保存原始数据 a=2。主存把这个数据送入 MDR。", formula: "#8: M(MAR) -> MDR，(MDR)=0000000000000010", microNo: "#8", microText: "M(5) -> MDR，读出 a=2", mar: "5", mdr: "0000000000000010", ir: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), cu: "取数", activeParts: ["mar", "memory", "mdr"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu"], activePaths: ["mar-memory", "data-mdr"], usedPaths: ["pc-mar", "memory-mdr", "mdr-ir", "ir-cu", "ir-mar"], activeMicros: ["data-mdr"], doneMicros: ["pc-mar", "mem-mdr", "mdr-ir", "ir-cu", "ir-mar"], activeInstruction: 0, activeDataAddress: 5 })),
+      coHardwareStep(coHardwareSnapshot({ phase: "执行", title: "#9 MDR 的内容送入 ACC", text: "MDR 中的操作数 2 被送入 ACC。第一条取数指令执行完成，ACC 里现在保存 a 的值。", formula: "#9: (MDR) -> ACC，导致 (ACC)=2", microNo: "#9", microText: "(MDR) -> ACC，ACC=2", mar: "5", mdr: "0000000000000010", ir: coHardwareInstructionWord(CO_HARDWARE_INSTRUCTIONS[0]), acc: "2", cu: "取数", activeParts: ["mdr", "acc"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu"], activePaths: ["mdr-acc"], usedPaths: ["pc-mar", "memory-mdr", "mdr-ir", "ir-cu", "ir-mar", "mar-memory", "data-mdr"], activeMicros: ["mdr-acc"], doneMicros: ["pc-mar", "mem-mdr", "mdr-ir", "ir-cu", "ir-mar", "data-mdr"], activeInstruction: 0, activeDataAddress: 5 })),
+    ];
+  }
+  programOverview() {
+    const state = { acc: "--", x: "--", alu: "--", memoryYBits: "0000000000000000", memoryYLabel: "结果 y=0" };
+    const steps = [coHardwareStep(coHardwareSnapshot({
+      title: "完整程序初始状态",
+      text: "PC=0，主存 0~4 存放 5 条指令，主存 5~8 存放 a、b、c、y。下面按每条指令的每一拍展开。",
+      formula: "程序：y = a*b + c；初值 a=2，b=3，c=1，y=0。",
+      microNo: "初",
+      microText: "PC=0，准备取第 0 条指令",
+      activeParts: ["pc", "memory"],
+      activeInstruction: 0,
+    }))];
+    CO_HARDWARE_INSTRUCTIONS.forEach((instruction) => {
+      steps.push(...this.programInstructionMicroSteps(instruction, state));
+    });
+    this.lastSummary = `完整程序逐拍：${steps.length} 步，最终 y=7`;
+    return steps;
+  }
+
+  programInstructionMicroSteps(instruction, state) {
+    const word = coHardwareInstructionWord(instruction);
+    const cuLabel = instruction.name === "停机" ? "HALT 指令" : instruction.name;
+    const microPlan = this.programMicroPlan(instruction, state);
+    const baseSnapshot = (overrides) => coHardwareStep(coHardwareSnapshot({
+      pc: String(instruction.address),
+      acc: state.acc,
+      x: state.x,
+      alu: state.alu,
+      memoryYBits: state.memoryYBits,
+      memoryYLabel: state.memoryYLabel,
+      activeInstruction: instruction.address,
+      microPlan,
+      ...overrides,
+    }));
+    const fetchUsedPaths = ["pc-mar", "mar-memory", "memory-mdr", "mdr-ir", "ir-cu"];
+    const fetchDoneMicros = ["pc-mar", "mem-mdr", "mdr-ir", "ir-cu"];
+    const steps = [
+      baseSnapshot({ phase: "取指", title: `I${instruction.address} #1 PC 的内容送入 MAR`, text: `PC=${instruction.address}，指向第 ${instruction.address} 条指令。先把 PC 的值送入 MAR，主存接下来按这个地址取指。`, formula: `#1: (PC) -> MAR，(MAR)=${instruction.address}`, microNo: `I${instruction.address} #1`, microText: `(PC) -> MAR，MAR=${instruction.address}`, mar: String(instruction.address), activeParts: ["pc", "mar"], usedParts: ["pc"], activePaths: ["pc-mar"], activeMicros: ["pc-mar"] }),
+      baseSnapshot({ phase: "取指", title: `I${instruction.address} #3 主存指令读入 MDR`, text: `MAR=${instruction.address}，主存读出第 ${instruction.address} 条指令字，先暂存到 MDR。`, formula: `#3: M(MAR) -> MDR，(MDR)=${word}`, microNo: `I${instruction.address} #3`, microText: `M(${instruction.address}) -> MDR，取出${instruction.name}指令`, mar: String(instruction.address), mdr: word, activeParts: ["mar", "memory", "mdr"], usedParts: ["pc", "mar"], activePaths: ["mar-memory", "memory-mdr"], usedPaths: ["pc-mar"], activeMicros: ["mem-mdr"], doneMicros: ["pc-mar"] }),
+      baseSnapshot({ phase: "取指", title: `I${instruction.address} #4 MDR 的内容送入 IR`, text: "IR 保存当前正在执行的指令。MDR 中的指令字送入 IR 后，CPU 才能进入译码。", formula: `#4: (MDR) -> IR，(IR)=${word}`, microNo: `I${instruction.address} #4`, microText: "(MDR) -> IR，IR 得到当前指令", mar: String(instruction.address), mdr: word, ir: word, activeParts: ["mdr", "ir"], usedParts: ["pc", "mar", "memory", "mdr"], activePaths: ["mdr-ir"], usedPaths: ["pc-mar", "mar-memory", "memory-mdr"], activeMicros: ["mdr-ir"], doneMicros: ["pc-mar", "mem-mdr"] }),
+      baseSnapshot({ phase: instruction.name === "停机" ? "停机" : "译码", title: `I${instruction.address} #5 CU 分析操作码`, text: instruction.name === "停机" ? "CU 译码到 HALT 停机指令，程序到这里结束，不再继续取下一条指令。" : `IR 左侧 OP=${instruction.opcode}，CU 译码后确认当前指令是“${instruction.name}”。`, formula: `#5: OP(IR) -> CU，操作码 ${instruction.opcode} 表示${instruction.name}`, microNo: `I${instruction.address} #5`, microText: instruction.name === "停机" ? "OP(IR) -> CU，识别 HALT" : `OP(IR) -> CU，CU 判断为${instruction.name}`, mar: String(instruction.address), mdr: word, ir: word, cu: cuLabel, activeParts: ["ir", "cu"], usedParts: ["pc", "mar", "memory", "mdr", "ir"], activePaths: ["ir-cu"], usedPaths: ["pc-mar", "mar-memory", "memory-mdr", "mdr-ir"], activeMicros: ["ir-cu"], doneMicros: ["pc-mar", "mem-mdr", "mdr-ir"], hotField: "opcode" }),
+    ];
+    if (instruction.name === "停机") return steps;
+    steps.push(...this.programExecuteMicroSteps(instruction, state, word, microPlan, fetchUsedPaths, fetchDoneMicros));
+    return steps;
+  }
+
+  programExecuteMicroSteps(instruction, state, word, microPlan, fetchUsedPaths, fetchDoneMicros) {
+    const operandAddress = instruction.operandAddress;
+    const operandRow = coHardwareDataRow(operandAddress);
+    const operandBits = operandRow ? operandRow.bits : "0000000000000000";
+    const operandValue = coHardwareDataValue(operandAddress);
+    const cuLabel = instruction.name;
+    const baseSnapshot = (overrides) => coHardwareStep(coHardwareSnapshot({
+      pc: String(instruction.address),
+      mar: String(operandAddress),
+      mdr: word,
+      ir: word,
+      cu: cuLabel,
+      acc: state.acc,
+      x: state.x,
+      alu: state.alu,
+      memoryYBits: state.memoryYBits,
+      memoryYLabel: state.memoryYLabel,
+      activeInstruction: instruction.address,
+      activeDataAddress: operandAddress,
+      microPlan,
+      ...overrides,
+    }));
+    const steps = [baseSnapshot({ phase: "执行", title: `I${instruction.address} #6 地址码送入 MAR`, text: `IR 右侧 AD=${instruction.addrCode}，它不是数据值，而是操作数所在主存地址 ${operandAddress}。`, formula: `#6: Ad(IR) -> MAR，(MAR)=${operandAddress}`, microNo: `I${instruction.address} #6`, microText: `Ad(IR) -> MAR，MAR=${operandAddress}`, activeParts: ["ir", "mar"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu"], activePaths: ["ir-mar"], usedPaths: fetchUsedPaths, activeMicros: ["ir-mar"], doneMicros: fetchDoneMicros, hotField: "address" })];
+    if (instruction.name === "存数") {
+      const resultBits = coHardwareBitsFromValue(state.acc);
+      steps.push(
+        baseSnapshot({ phase: "执行", title: `I${instruction.address} #8 ACC 的结果送入 MDR`, text: `ACC 中已经保存 y=${state.acc}。执行存数指令时，先把这个结果送入 MDR，准备写回主存 ${operandAddress} 号单元。`, formula: `#8: (ACC) -> MDR，(MDR)=${resultBits}`, microNo: `I${instruction.address} #8`, microText: `(ACC) -> MDR，MDR=${state.acc}`, mdr: resultBits, activeParts: ["acc", "mdr"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu", "acc"], activePaths: ["acc-memory"], usedPaths: [...fetchUsedPaths, "ir-mar"], activeMicros: ["store-acc-mdr"], doneMicros: [...fetchDoneMicros, "ir-mar"] }),
+        baseSnapshot({ phase: "写回", title: `I${instruction.address} #9 MDR 写入主存结果单元`, text: `MDR 中的 ${state.acc} 写入 M[${operandAddress}]，主存中的 y 从 0 更新为 ${state.acc}。`, formula: `#9: (MDR) -> M(MAR)，M[${operandAddress}]=${state.acc}`, microNo: `I${instruction.address} #9`, microText: `(MDR) -> M(${operandAddress})，y=${state.acc}`, mdr: resultBits, activeParts: ["mdr", "memory"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu", "acc"], activePaths: ["acc-memory"], usedPaths: [...fetchUsedPaths, "ir-mar"], activeMicros: ["store-mdr-mem"], doneMicros: [...fetchDoneMicros, "ir-mar", "store-acc-mdr"], memoryYBits: resultBits, memoryYLabel: `结果 y=${state.acc}` }),
+      );
+      state.memoryYBits = resultBits;
+      state.memoryYLabel = `结果 y=${state.acc}`;
+      state.x = "--";
+      state.alu = "--";
+      return steps;
+    }
+    steps.push(baseSnapshot({ phase: "访存", title: `I${instruction.address} #8 读取操作数到 MDR`, text: `MAR=${operandAddress}，主存 ${operandAddress} 号单元保存操作数 ${operandValue}。主存把它送入 MDR。`, formula: `#8: M(MAR) -> MDR，(MDR)=${operandBits}`, microNo: `I${instruction.address} #8`, microText: `M(${operandAddress}) -> MDR，读出 ${operandValue}`, mdr: operandBits, activeParts: ["mar", "memory", "mdr"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu"], activePaths: ["mar-memory", "data-mdr"], usedPaths: [...fetchUsedPaths, "ir-mar"], activeMicros: ["data-mdr"], doneMicros: [...fetchDoneMicros, "ir-mar"] }));
+    if (instruction.name === "取数") {
+      steps.push(baseSnapshot({ phase: "写回", title: `I${instruction.address} #9 MDR 的内容送入 ACC`, text: `取数指令不做 ALU 运算，MDR 中的操作数 ${operandValue} 直接写入 ACC。`, formula: `#9: (MDR) -> ACC，(ACC)=${operandValue}`, microNo: `I${instruction.address} #9`, microText: `(MDR) -> ACC，ACC=${operandValue}`, mdr: operandBits, acc: operandValue, activeParts: ["mdr", "acc"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu"], activePaths: ["mdr-acc"], usedPaths: [...fetchUsedPaths, "ir-mar", "mar-memory", "data-mdr"], activeMicros: ["mdr-acc"], doneMicros: [...fetchDoneMicros, "ir-mar", "data-mdr"] }));
+      state.acc = operandValue;
+      state.x = "--";
+      state.alu = "--";
+      return steps;
+    }
+    const prevAcc = state.acc;
+    const operator = instruction.name === "乘法" ? "×" : "+";
+    const aluText = `${prevAcc}${operator}${operandValue}`;
+    steps.push(baseSnapshot({ phase: "运算", title: `I${instruction.address} #9 ALU 运算并写回 ACC`, text: `ALU 使用 ACC 中的 ${prevAcc} 和 MDR 读出的 ${operandValue}，完成 ${instruction.name}，结果 ${instruction.accAfter} 写回 ACC。`, formula: `#9: (ACC) ${operator} (MDR) -> ACC，(ACC)=${instruction.accAfter}`, microNo: `I${instruction.address} #9`, microText: `${aluText} -> ACC，ACC=${instruction.accAfter}`, mdr: operandBits, acc: instruction.accAfter, x: operandValue, alu: aluText, activeParts: ["acc", "mdr", "x", "alu"], usedParts: ["pc", "mar", "memory", "mdr", "ir", "cu", "acc"], activePaths: ["acc-alu"], usedPaths: [...fetchUsedPaths, "ir-mar", "mar-memory", "data-mdr"], activeMicros: ["alu-write"], doneMicros: [...fetchDoneMicros, "ir-mar", "data-mdr"] }));
+    state.acc = instruction.accAfter;
+    state.x = operandValue;
+    state.alu = aluText;
+    return steps;
+  }
+
+  programMicroPlan(instruction) {
+    const fetch = CO_HARDWARE_MICROS.slice(0, 4);
+    if (instruction.name === "停机") return [
+      ...CO_HARDWARE_MICROS.slice(0, 3),
+      { id: "ir-cu", no: "#5", phase: "停机", formula: "OP(IR) -> CU", effect: "识别 HALT，停止取指" },
+    ];
+    if (instruction.name === "存数") return [
+      ...fetch,
+      { id: "ir-mar", no: "#6", phase: "执行", formula: "Ad(IR) -> MAR", effect: "地址码送 MAR" },
+      { id: "store-acc-mdr", no: "#8", phase: "执行", formula: "(ACC) -> MDR", effect: "结果送入 MDR" },
+      { id: "store-mdr-mem", no: "#9", phase: "写回", formula: "(MDR) -> M(MAR)", effect: "写入主存结果单元" },
+    ];
+    const writeFormula = instruction.name === "取数" ? "(MDR) -> ACC" : `(ACC) ${instruction.name === "乘法" ? "×" : "+"} (MDR) -> ACC`;
+    const writeEffect = instruction.name === "取数" ? "操作数写入 ACC" : "ALU 形成结果并写回 ACC";
+    return [
+      ...fetch,
+      { id: "ir-mar", no: "#6", phase: "执行", formula: "Ad(IR) -> MAR", effect: "地址码送 MAR" },
+      { id: "data-mdr", no: "#8", phase: "访存", formula: "M(MAR) -> MDR", effect: "读出操作数" },
+      { id: instruction.name === "取数" ? "mdr-acc" : "alu-write", no: "#9", phase: instruction.name === "取数" ? "写回" : "运算", formula: writeFormula, effect: writeEffect },
+    ];
+  }
+}
+
+class CoRadixLab extends CoBaseLab {
+  constructor() { super("等待输入机器数"); }
+  intro() {
+    return demoStep("进制", "二进制转换与机器数编码", "输入十进制数，重点观察二进制；整数部分除基取余，小数部分乘基取整。", "考研进制重点：二进制为主，八进制、十六进制由二进制分组得到。", emptyVisual("二进制转换实验", "输入整数或小数后开始。"));
+  }
+  run(value, width) {
+    const isIntegerInput = Number.isInteger(value);
+    const baseValue = (base) => coFormatRadixValue(value, base);
+    this.lastSummary = `${value} → 二进制 ${baseValue(2)}`;
+    const steps = [
+      demoStep("进制", "十进制转二进制", `先做数学意义上的进制转换：${value} 的二进制写法是 ${baseValue(2)}。${isIntegerInput ? "整数部分用除以 2 取余。" : "小数点后的部分用乘以 2 取整。"}`, isIntegerInput ? "整数转二进制：反复除以 2 取余，再倒序排列。" : "小数转二进制：反复乘以 2，依次取整数部分。", conceptVisual([
+        { title: "十进制", text: String(value), meta: "输入值", kind: "active" },
+        { title: "二进制", text: baseValue(2), meta: "基数为 2", kind: "good" },
+        { title: "八进制", text: baseValue(8), meta: "每 3 位二进制合并", kind: "path" },
+        { title: "十六进制", text: baseValue(16), meta: "每 4 位二进制合并", kind: "thread" },
+      ])),
+      demoStep("分组", "从二进制快速得到八、十六进制", "考研换算时不要重新除法。把二进制从低位向高位分组：3 位一组得八进制，4 位一组得十六进制。", "八进制看 3 位，十六进制看 4 位。", conceptVisual([
+        { title: "二进制主线", text: baseValue(2), meta: "先得到它", kind: "active" },
+        { title: "八进制", text: baseValue(8), meta: "3 位一组", kind: "path" },
+        { title: "十六进制", text: baseValue(16), meta: "4 位一组", kind: "thread" },
+      ])),
+    ];
+    if (!isIntegerInput) {
+      steps.push(demoStep("小数", "小数点后的乘基取整", "小数部分不能用除基取余，要反复乘以目标进制的基数；每次乘完取整数部分作为下一位。", coFractionTrace(value, 2), conceptVisual([
+        { title: "二进制小数", text: baseValue(2), meta: "乘 2 取整", kind: "good" },
+        { title: "可能无限", text: "末尾省略号表示截断", meta: `${CONFIG.coFractionDigits} 位上限`, kind: "bad" },
+        { title: "整数存储", text: "几位存整数暂不展开", meta: "浮点实验继续讲", kind: "path" },
+      ])));
+      return steps;
+    }
+    const unsignedBits = coBitsOfUnsigned(coToUnsigned(value, width), width);
+    const signMagnitude = coSignMagnitudeBits(value, width);
+    const ones = coOnesComplementBits(value, width);
+    const twos = coBitsOfUnsigned(coToUnsigned(value, width), width);
+    const biased = coBiasedBits(value, width);
+    const signedRange = coSignedRange(width);
+    const unsignedRange = coUnsignedRange(width);
+    steps.push(
+      demoStep("存储", `用 ${width} 个二进制位存整数`, `进制转换解决“数怎么写”，机器数编码解决“机器里怎么存”。这里假设机器只用 ${width} 个二进制位保存这个整数。`, `无符号：0 到 2^${width}-1；补码：-2^${width - 1} 到 2^${width - 1}-1。`, conceptVisual([
+        { title: "无符号", text: `${unsignedRange.min} ~ ${unsignedRange.max}`, meta: `${width} 位`, kind: value >= 0 && value <= unsignedRange.max ? "good" : "bad" },
+        { title: "补码", text: `${signedRange.min} ~ ${signedRange.max}`, meta: `${width} 位`, kind: value >= signedRange.min && value <= signedRange.max ? "good" : "bad" },
+        { title: "存储位数", text: `${width} 位`, meta: "只影响整数机器数", kind: "path" },
+      ])),
+      demoStep("编码", "原码与反码", "原码把最高位作为符号位；负数反码是在原码数值位上逐位取反。它们都有 +0 和 -0 的历史问题。", "原码/反码负数范围：-(2^(n-1)-1)..+(2^(n-1)-1)。", coWordVisual("原码与反码", [
+        coBitRow("无符号编码", unsignedBits, `低 ${width} 位直接解释`),
+        coBitRow("原码", signMagnitude, "最高位表示符号"),
+        coBitRow("反码", ones, "负数数值位取反"),
+      ], [{ label: "输入值", value }, { label: "位宽", value: `${width} 位` }], "超界行表示该编码无法表达这个数。")),
+      demoStep("编码", "补码与移码", "补码等价于对 2^n 取模后的低 n 位，便于用同一个加法器做加法和减法。移码常用于阶码，让比较更方便。", "补码：对 2^n 取模；移码：真值加上 2^(n-1)。", coWordVisual("补码与移码", [
+        coBitRow("补码", twos, `按补码解释为 ${coSignedFromUnsigned(coToUnsigned(value, width), width)}`),
+        coBitRow("移码", biased, "整体平移后的编码"),
+      ], [{ label: "输入值", value }, { label: "补码解释", value: coSignedFromUnsigned(coToUnsigned(value, width), width) }], "同一位串进入算术逻辑单元后不会携带“十进制正负”的标签，解释规则来自上下文。")),
+    );
+    return steps;
+  }
+}
+
+class CoComplementLab extends CoBaseLab {
+  constructor() { super("等待补码运算"); }
+  intro() {
+    return demoStep("补码", "补码加减与溢出判定", "输入两个操作数和位宽，选择加法或减法，逐列观察进位链、结果译码和四个标志位。", "溢出标志看有符号越界，进位标志看无符号进位或借位。", emptyVisual("补码运算实验", "输入两个整数后开始。"));
+  }
+  run(a, b, width, op) {
+    const range = coSignedRange(width);
+    if (a < range.min || a > range.max || b < range.min || b > range.max) throw new Error(`两个操作数需要在 ${range.min} 到 ${range.max} 之间。 `);
+    const ua = coToUnsigned(a, width);
+    const operandValue = op === "sub" ? -b : b;
+    const ub = coToUnsigned(operandValue, width);
+    const trace = coTraceAdd(ua, ub, width, 0);
+    const resultUnsigned = Number(BigInt(`0b${trace.resultBits}`));
+    const resultSigned = coSignedFromUnsigned(BigInt(resultUnsigned), width);
+    const signA = coBitsOfUnsigned(ua, width)[0];
+    const signB = coBitsOfUnsigned(ub, width)[0];
+    const signR = trace.resultBits[0];
+    const flags = { CF: trace.carryOut, OF: signA === signB && signA !== signR ? 1 : 0, ZF: resultUnsigned === 0 ? 1 : 0, SF: Number(signR) };
+    const aBits = coBitsOfUnsigned(ua, width);
+    const bBits = coBitsOfUnsigned(ub, width);
+    const metrics = coFlagMetrics(resultSigned, resultUnsigned, width, flags);
+    this.lastSummary = `${a} ${op === "sub" ? "-" : "+"} ${b} = ${resultSigned}`;
+    const steps = [
+      demoStep("编码", "把操作数写成补码", `操作数甲=${a}，操作数乙=${b}，先按 ${width} 位补码编码。${op === "sub" ? "减法会改写为甲加上乙的相反数。" : "加法直接进入加法器。"}`, "补码加减统一为加法器求和。", coWordVisual("操作数编码", [coBitRow("甲", aBits, `${a}`), coBitRow(op === "sub" ? "乙的相反数" : "乙", bBits, `${operandValue}`)], [{ label: "操作", value: op === "sub" ? "减法" : "加法" }, { label: "位宽", value: `${width} 位` }]))
+    ];
+    for (let bit = 0; bit < width; bit += 1) {
+      steps.push(demoStep("进位", `处理第 ${bit} 位`, "从最低位向最高位传播进位：甲的当前位、乙的当前位与输入进位相加，生成结果位和输出进位。", "该位结果 = 甲位 + 乙位 + 输入进位。", coAdderVisual("逐位进位链", aBits, bBits, trace, metrics, bit)));
+    }
+    steps.push(demoStep("标志", "结果译码与标志位", `结果位串按补码解释为 ${resultSigned}。进位标志=${flags.CF} 表示最高位进位，溢出标志=${flags.OF} 表示有符号溢出。`, "同号相加得异号，则溢出标志为 1；结果全 0，则零标志为 1；最高位为 1，则符号标志为 1。", coAdderVisual("结果与标志位", aBits, bBits, trace, metrics)));
+    return steps;
+  }
+}
+
+class CoAluLab extends CoBaseLab {
+  constructor() { super("等待算术逻辑单元控制"); }
+  intro() {
+    return demoStep("控制", "加法器与算术逻辑单元控制", "输入两个操作数、位宽和操作，观察控制字如何选择逻辑单元、是否让乙取反、是否给最低位进位。", "减法 = 甲 + 乙逐位取反 + 1。", emptyVisual("算术逻辑单元控制实验", "选择操作后开始。"));
+  }
+  run(a, b, width, op) {
+    const ua = coToUnsigned(a, width);
+    const ub = coToUnsigned(b, width);
+    let operand = ub;
+    let carryIn = 0;
+    let resultUnsigned;
+    let control = "逻辑路径";
+    if (op === "ADD" || op === "SUB") {
+      control = "加法器路径";
+      if (op === "SUB") {
+        operand = (~ub) & coMask(width);
+        carryIn = 1;
+      }
+      const trace = coTraceAdd(ua, operand, width, carryIn);
+      resultUnsigned = Number(BigInt(`0b${trace.resultBits}`));
+    } else if (op === "AND") resultUnsigned = Number(ua & ub);
+    else if (op === "OR") resultUnsigned = Number(ua | ub);
+    else if (op === "XOR") resultUnsigned = Number(ua ^ ub);
+    else throw new Error("未知算术逻辑单元操作。 ");
+    const bits = coBitsOfUnsigned(BigInt(resultUnsigned), width);
+    const resultSigned = coSignedFromUnsigned(BigInt(resultUnsigned), width);
+    const trace = coTraceAdd(ua, operand, width, carryIn);
+    const signA = coBitsOfUnsigned(ua, width)[0];
+    const signB = coBitsOfUnsigned(operand, width)[0];
+    const signR = bits[0];
+    const flags = { CF: control === "加法器路径" ? trace.carryOut : 0, OF: control === "加法器路径" && signA === signB && signA !== signR ? 1 : 0, ZF: resultUnsigned === 0 ? 1 : 0, SF: Number(signR) };
+    const metrics = coFlagMetrics(resultSigned, resultUnsigned, width, flags);
+    const opLabel = coOperationLabel(op);
+    this.lastSummary = `${opLabel} -> ${bits}`;
+    return [
+      demoStep("控制", `选择操作：${opLabel}`, "控制字决定走逻辑单元还是加法器。减法不需要单独减法器，而是让乙逐位取反并把最低位输入进位置 1。", "控制字 + 乙取反 + 最低位输入进位，共同决定硬件路径。", conceptVisual([
+        { title: "控制字", text: opLabel, meta: control, kind: "active" },
+        { title: "乙取反", text: op === "SUB" ? "是" : "否", meta: "乙输入端", kind: op === "SUB" ? "path" : "good" },
+        { title: "最低位输入进位", text: String(carryIn), meta: "最低位", kind: carryIn ? "path" : "good" },
+      ])),
+      demoStep("输入", "寄存器进入算术逻辑单元", `甲和乙先以 ${width} 位进入运算部件，逻辑运算直接逐位计算，算术运算进入加法器。`, "位级硬件不关心十进制格式，只处理二进制位。", coWordVisual("运算输入", [coBitRow("甲", coBitsOfUnsigned(ua, width), `${a}`), coBitRow("乙", coBitsOfUnsigned(ub, width), `${b}`), coBitRow("乙实际输入", coBitsOfUnsigned(operand, width), op === "SUB" ? "乙逐位取反" : "乙原值")], [{ label: "操作", value: opLabel }, { label: "位宽", value: `${width} 位` }])) ,
+      demoStep("执行", `${opLabel}产生结果`, control === "加法器路径" ? "加法器逐列传播进位，得到结果位和标志位。" : "逻辑单元逐位计算，不产生有符号溢出。", control === "加法器路径" ? "加法器结果与标志位。" : "每一位按逻辑函数独立计算。", control === "加法器路径" ? coAdderVisual("加法器路径", coBitsOfUnsigned(ua, width), coBitsOfUnsigned(operand, width), trace, metrics) : coWordVisual("逻辑路径", [coBitRow("甲", coBitsOfUnsigned(ua, width)), coBitRow("乙", coBitsOfUnsigned(ub, width)), coBitRow("结果", bits)], metrics)),
+    ];
+  }
+}
+
+class CoFloatLab extends CoBaseLab {
+  constructor() { super("等待单精度编码"); }
+  intro() {
+    return demoStep("浮点", "单精度浮点编码器", "输入十进制数编码为 32 位单精度浮点，或输入 32 位十六进制反解符号位、阶码和尾数。", "数值 = 符号 × 有效尾数 × 2^真实阶码。", emptyVisual("单精度浮点实验", "输入十进制或十六进制位串后开始。"));
+  }
+  runEncode(value) {
+    const bits = coFloatBitsFromNumber(value);
+    const info = coDecodeFloat32(bits);
+    this.lastSummary = `${value} -> ${coHex32(bits)}`;
+    return [
+      demoStep("舍入", "十进制进入单精度格式", `本实验按 32 位单精度重新存储一次，展示最终位模式。实际存储值为 ${info.value}。`, "单精度只有 23 位显式尾数字段，很多十进制小数会被舍入。", coFloatVisual(info, [{ label: "输入值", value }, { label: "存储值", value: info.value }])),
+      demoStep("拆分", "拆成符号位、阶码和尾数", `最高 1 位是符号，接着 8 位阶码，最后 23 位尾数字段。当前分类是 ${coFloatKindLabel(info.kind)}。`, "偏置值 = 127；规格化数的有效尾数 = 1 + 尾数小数部分。", coFloatVisual(info, [{ label: "符号位", value: info.sign }, { label: "存储阶码", value: info.exponent }, { label: "真实阶码", value: info.unbiased }])),
+    ];
+  }
+  runDecode(hex) {
+    const clean = String(hex).trim().replace(/^0x/i, "");
+    if (!/^[0-9a-fA-F]{8}$/.test(clean)) throw new Error("请输入 8 位十六进制，例如 40490FDB。 ");
+    const bits = Number.parseInt(clean, 16) >>> 0;
+    const info = coDecodeFloat32(bits);
+    this.lastSummary = `${coHex32(bits)} -> ${info.value}`;
+    return [
+      demoStep("解码", "读取 32 位位串", `把 ${coHex32(bits)} 展开为 1/8/23 三段字段，再根据阶码判断分类。`, "先分类，再套公式。", coFloatVisual(info, [{ label: "十六进制", value: coHex32(bits) }, { label: "分类", value: coFloatKindLabel(info.kind) }])),
+      demoStep("数值", "按浮点标准公式解释", `当前位串解释为 ${info.value}。如果阶码全 0 或全 1，就不是普通规格化数。`, info.formula, coFloatVisual(info, [{ label: "数值", value: info.value }, { label: "分类", value: coFloatKindLabel(info.kind) }])),
+    ];
+  }
+}
+
+class CoFloatAddLab extends CoBaseLab {
+  constructor() { super("等待浮点加减"); }
+  intro() {
+    return demoStep("浮点", "浮点加减过程", "输入两个有限规格化单精度数，观察对阶、尾数加减、规格化和最终舍入结果。", "第一版只演示规格化数主路径。", emptyVisual("浮点加减实验", "输入两个有限规格化数后开始。"));
+  }
+  run(a, b, op) {
+    const av = Math.fround(a);
+    const bv = Math.fround(op === "sub" ? -b : b);
+    const aInfo = coDecodeFloat32(coFloatBitsFromNumber(av));
+    const bInfo = coDecodeFloat32(coFloatBitsFromNumber(bv));
+    if (aInfo.kind !== "normal" || bInfo.kind !== "normal") return this.unsupported("暂不演示非规格化输入", `当前甲=${coFloatKindLabel(aInfo.kind)}，乙=${coFloatKindLabel(bInfo.kind)}。第一版只处理有限规格化单精度数。`);
+    const left = aInfo.unbiased > bInfo.unbiased || (aInfo.unbiased === bInfo.unbiased && aInfo.mantissaInt >= bInfo.mantissaInt) ? aInfo : bInfo;
+    const right = left === aInfo ? bInfo : aInfo;
+    const diff = left.unbiased - right.unbiased;
+    const shifted = diff >= 31 ? 0 : right.mantissaInt >> diff;
+    const sameSign = aInfo.sign === bInfo.sign;
+    let rawMantissa = sameSign ? left.mantissaInt + shifted : left.mantissaInt - shifted;
+    let rawExponent = left.unbiased;
+    let rawSign = sameSign ? left.sign : left.sign;
+    if (rawMantissa === 0) {
+      const zeroInfo = coDecodeFloat32(coFloatBitsFromNumber(0));
+      this.lastSummary = `${a} ${op === "sub" ? "-" : "+"} ${b} = 0`;
+      return [demoStep("结果", "尾数抵消为 0", "两个数对阶后有效尾数完全抵消，结果为 +0。", "尾数 = 0。", coFloatVisual(zeroInfo, [{ label: "结果", value: 0 }]))];
+    }
+    while (rawMantissa >= (1 << 24)) {
+      rawMantissa >>= 1;
+      rawExponent += 1;
+    }
+    while (rawMantissa < (1 << 23)) {
+      rawMantissa <<= 1;
+      rawExponent -= 1;
+    }
+    const final = Math.fround(op === "sub" ? a - b : a + b);
+    const finalInfo = coDecodeFloat32(coFloatBitsFromNumber(final));
+    if (finalInfo.kind !== "normal" && finalInfo.kind !== "zero") return this.unsupported("结果进入边界分类", `结果分类为 ${coFloatKindLabel(finalInfo.kind)}，第一版不展开该边界路径。`);
+    this.lastSummary = `${a} ${op === "sub" ? "-" : "+"} ${b} = ${final}`;
+    return [
+      demoStep("拆分", "拆分两个单精度操作数", `甲存储为 ${coHex32(aInfo.bits)}，乙${op === "sub" ? " 取相反数后" : ""} 存储为 ${coHex32(bInfo.bits)}。`, "浮点加减先比较阶码。", conceptVisual([
+        { title: "甲", text: `${av}`, meta: `阶码=${aInfo.unbiased}，尾数=十六进制 ${aInfo.mantissaInt.toString(16)}`, kind: "active" },
+        { title: op === "sub" ? "乙的相反数" : "乙", text: `${bv}`, meta: `阶码=${bInfo.unbiased}，尾数=十六进制 ${bInfo.mantissaInt.toString(16)}`, kind: "path" },
+      ])),
+      demoStep("对阶", "小阶向大阶对齐", `阶码差为 ${diff}，小阶尾数右移 ${diff} 位，才能和大阶尾数相加减。`, "对阶会丢失低位信息，舍入误差由此出现。", conceptVisual([
+        { title: "大阶", text: `阶码=${left.unbiased}`, meta: `尾数=十六进制 ${left.mantissaInt.toString(16)}`, kind: "good" },
+        { title: "小阶右移", text: `右移 ${diff} 位`, meta: `尾数=十六进制 ${shifted.toString(16)}`, kind: "path" },
+      ])),
+      demoStep("尾数", sameSign ? "尾数相加" : "尾数相减", sameSign ? "两个操作数符号相同，对齐后的尾数相加。" : "两个操作数符号不同，对齐后的尾数相减，结果符号取绝对值较大的一方。", "尾数运算后可能需要规格化。", conceptVisual([
+        { title: "未规格化尾数", text: `十六进制 ${rawMantissa.toString(16)}`, meta: rawSign ? "负" : "正", kind: "active" },
+        { title: "未规格化阶码", text: `${rawExponent}`, meta: "最终舍入前", kind: "path" },
+      ])),
+      demoStep("规格化", "规格化并舍入到单精度", `规格化后交给单精度格式舍入，最终结果为 ${final}，位模式为 ${coHex32(finalInfo.bits)}。`, "最终以硬件舍入模式写回 32 位浮点寄存器。", coFloatVisual(finalInfo, [{ label: "结果", value: final }, { label: "位模式", value: coHex32(finalInfo.bits) }])),
+    ];
+  }
+}
+
 function hashTableVisual(table, states = {}, labels = {}, metrics = []) {
   const metricHtml = metrics.length ? `<div class="hash-metrics">${metrics.map((item) => `<span><strong>${escapeHtml(item.label)}</strong>${escapeHtml(item.value)}</span>`).join("")}</div>` : "";
   const legend = [
@@ -648,6 +1531,72 @@ function stopPlayback(render = true) {
 
 function getActiveModule() {
   return MODULES.find((module) => module.id === app.moduleId) || MODULES[0];
+}
+
+function getModuleDomain(module) {
+  return module.domain || "ds";
+}
+
+function getActiveDomain() {
+  return getModuleDomain(getActiveModule());
+}
+
+function getVisibleModules() {
+  const activeDomain = getActiveDomain();
+  return MODULES.filter((module) => getModuleDomain(module) === activeDomain);
+}
+
+function getModuleKnowledge(module) {
+  const points = module.knowledgePoints || module.notes || [];
+  return {
+    title: module.knowledgeTitle || module.title,
+    text: module.knowledgeText || module.intro,
+    points: points.slice(0, 3),
+  };
+}
+
+const DEFAULT_LEGEND_ITEMS = [
+  { className: "active", label: "当前访问" },
+  { className: "path", label: "路径 / 区间" },
+  { className: "good", label: "已确定" },
+  { className: "bad", label: "冲突 / 失衡" },
+  { className: "rotate", label: "旋转 / 分裂" },
+  { className: "thread", label: "线索 / 链接" },
+];
+
+const HARDWARE_LEGEND_ITEMS = [
+  { className: "active", label: "当前工作的部件" },
+  { className: "good", label: "已参与过的部件" },
+  { className: "path", label: "当前数据通路" },
+  { className: "thread", label: "已经走过的通路" },
+];
+
+function renderLegend(module) {
+  if (!els.legendGrid) return;
+  const items = module.id === "co-hardware-flow" ? HARDWARE_LEGEND_ITEMS : DEFAULT_LEGEND_ITEMS;
+  els.legendGrid.innerHTML = items.map((item) => `<span><i class="dot ${item.className}"></i>${escapeHtml(item.label)}</span>`).join("");
+}
+
+function renderShellMeta(module) {
+  const meta = COURSE_META[getModuleDomain(module)] || COURSE_META.ds;
+  if (els.labBrand) els.labBrand.href = meta.protocolHref;
+  if (els.labBrandCode) els.labBrandCode.textContent = meta.code;
+  if (els.labBrandText) els.labBrandText.textContent = meta.brand;
+  if (els.labProtocolLink) {
+    els.labProtocolLink.href = meta.protocolHref;
+    els.labProtocolLink.textContent = meta.protocolLabel;
+  }
+  if (els.labHeroKicker) els.labHeroKicker.textContent = `${meta.course} · ${module.category}`;
+  if (els.labHeroTitle) els.labHeroTitle.textContent = module.title;
+  if (els.labHeroCopy) els.labHeroCopy.textContent = module.intro;
+  const knowledge = getModuleKnowledge(module);
+  if (els.knowledgeTitle) els.knowledgeTitle.textContent = knowledge.title;
+  if (els.knowledgeText) els.knowledgeText.textContent = knowledge.text;
+  if (els.knowledgeList) {
+    els.knowledgeList.innerHTML = knowledge.points.map((point) => `<li>${escapeHtml(point)}</li>`).join("");
+  }
+  renderLegend(module);
+  document.title = `${module.title} - ${meta.brand}`;
 }
 
 function useLabSteps(steps, autoPlay = true) {
@@ -2292,6 +3241,12 @@ const labs = {
   search: new SearchLab(),
   hash: new HashLab(),
   sort: new SortLab(),
+  coHardwareFlow: new CoHardwareFlowLab(),
+  coRadix: new CoRadixLab(),
+  coComplement: new CoComplementLab(),
+  coAlu: new CoAluLab(),
+  coFloat: new CoFloatLab(),
+  coFloatAdd: new CoFloatAddLab(),
 };
 
 const MODULES = [
@@ -2430,6 +3385,110 @@ const MODULES = [
       { title: "二路归并排序", desc: "稳定，O(n) 辅助空间", run: () => labs.sort.run([38,27,43,3,9,82,10], "merge") },
       { title: "基数排序", desc: "个位/十位分配收集", run: () => labs.sort.run([170,45,75,90,802,24,2,66], "radix") },
       { title: "外部排序考点", desc: "12 条记录，多趟归并", run: () => labs.sort.run(CONFIG.sortExternalExample, "external") },
+    ],
+  },
+  {
+    id: "co-hardware-flow",
+    domain: "co",
+    category: "计算机系统概述",
+    title: "整机部件协同过程",
+    short: "取指、译码、执行、访存、写回",
+    intro: "用示例程序 y=a*b+c 展示主存指令表、CPU 部件、寄存器和数据通路。播放时逐步点亮本拍工作的部件和箭头。",
+    knowledgeTitle: "一条指令如何让整机协同工作",
+    knowledgeText: "这个实验只讲一个问题：程序放在主存里以后，CPU 如何按 PC 取出指令、让 CU 译码，再驱动寄存器、ALU、主存和 I/O 完成一次具体操作。学生要先建立整机工作顺序，再去理解更细的数据表示和控制信号。",
+    knowledgePoints: [
+      "PC 负责指出下一条指令地址，MAR/MDR 负责和主存交换地址与数据。",
+      "IR 保存当前指令，CU 根据操作码决定本拍哪些部件工作。",
+      "ACC、ALU 和主存之间的数据流动，构成取数、运算、写回的主路径。",
+    ],
+    lab: labs.coHardwareFlow,
+    controls: renderCoHardwareFlowControls,
+    notes: ["主存表上半部分是指令字，下半部分是数据字；PC 指向下一条要取的指令。", "指令字左侧 OP 是操作码，右侧 AD 是主存地址，不是数据值。", "取指阶段主要看 PC、MAR、MDR、IR；译码阶段看 IR 的操作码进入 CU。", "执行阶段根据指令不同，可能读操作数、驱动 ALU、写 ACC 或写回主存。"],
+    cases: [
+      { title: "单条 LOAD 细讲", desc: "PC -> MAR -> MDR -> IR -> ACC", run: () => labs.coHardwareFlow.run("load-detail") },
+      { title: "完整程序逐拍", desc: "逐拍执行 y=a*b+c", run: () => labs.coHardwareFlow.run("program") },
+    ],
+  },
+  {
+    id: "co-radix",
+    domain: "co",
+    category: "数据表示与运算",
+    title: "二进制转换与机器数编码",
+    short: "二进制、八进制、十六进制",
+    intro: "输入十进制整数或小数，先以二进制为主线，再转换为八进制和十六进制；整数输入继续比较机器数编码规则。",
+    lab: labs.coRadix,
+    controls: renderCoRadixControls,
+    notes: ["考研进制转换重点是 2、8、16，核心仍然是二进制。", "整数部分除基取余，小数部分乘基取整。", "八进制和十六进制都可以由二进制分组快速得到。", "机器数编码是另一个问题：原码、反码和补码只在整数输入时展开。"],
+    cases: [
+      { title: "小数 10.625", desc: "二进制小数有限", run: () => labs.coRadix.run(10.625, 8) },
+      { title: "小数 0.1", desc: "观察循环截断", run: () => labs.coRadix.run(0.1, 8) },
+      { title: "8 位 -13", desc: "观察负数三种机器数", run: () => labs.coRadix.run(-13, 8) },
+      { title: "4 位边界", desc: "-8 只能由补码表示", run: () => labs.coRadix.run(-8, 4) },
+      { title: "16 位正数", desc: "同一位串的解释差异", run: () => labs.coRadix.run(1234, 16) },
+    ],
+  },
+  {
+    id: "co-complement",
+    domain: "co",
+    category: "数据表示与运算",
+    title: "补码加减与溢出判定",
+    short: "进位链、进位标志、溢出标志、零标志、符号标志",
+    intro: "把有符号加减统一成补码加法器过程，逐位观察进位如何传播，并区分无符号进位和有符号溢出。",
+    lab: labs.coComplement,
+    controls: renderCoComplementControls,
+    notes: ["减法可以改写为甲加上乙的相反数，硬件仍然走加法器。", "进位标志反映最高位进位，溢出标志反映补码有符号结果是否越界。", "同号相加得到异号，是判断有符号溢出的核心口诀。"],
+    cases: [
+      { title: "8 位溢出", desc: "100 + 40 触发溢出", run: () => labs.coComplement.run(100, 40, 8, "add") },
+      { title: "8 位减法", desc: "12 - 25", run: () => labs.coComplement.run(12, 25, 8, "sub") },
+      { title: "4 位进位", desc: "7 + 1", run: () => labs.coComplement.run(7, 1, 4, "add") },
+    ],
+  },
+  {
+    id: "co-alu",
+    domain: "co",
+    category: "数据表示与运算",
+    title: "加法器与算术逻辑单元控制",
+    short: "加法、减法、按位与、按位或、按位异或",
+    intro: "输入两个操作数、位宽和运算方式，观察控制字如何选择逻辑路径或加法器路径，以及乙取反和最低位进位如何实现减法。",
+    lab: labs.coAlu,
+    controls: renderCoAluControls,
+    notes: ["算术逻辑单元不需要给减法单独做一套硬件，减法可通过乙取反和最低位进位为 1 实现。", "逻辑运算逐位独立，算术运算需要进位链。", "标志位来自最终位串和加法器进位，而不是来自十进制表达式。"],
+    cases: [
+      { title: "减法控制", desc: "27 - 14", run: () => labs.coAlu.run(27, 14, 8, "SUB") },
+      { title: "按位与掩码", desc: "十六进制 5A 与 0F", run: () => labs.coAlu.run(0x5A, 0x0F, 8, "AND") },
+      { title: "按位异或翻转", desc: "十六进制 55 异或 0F", run: () => labs.coAlu.run(0x55, 0x0F, 8, "XOR") },
+    ],
+  },
+  {
+    id: "co-float",
+    domain: "co",
+    category: "数据表示与运算",
+    title: "单精度浮点编码器",
+    short: "符号位、阶码、尾数、偏置值",
+    intro: "支持十进制编码为 32 位单精度浮点，也支持 8 位十六进制反解字段，帮助学生把浮点数拆成符号、阶码和尾数。",
+    lab: labs.coFloat,
+    controls: renderCoFloatControls,
+    notes: ["单精度由 1 位符号位、8 位阶码、23 位尾数字段组成。", "规格化数的真实阶码等于存储阶码减去 127。", "阶码全 0 或全 1 是边界分类，需要先分类再套公式。"],
+    cases: [
+      { title: "编码 3.1415926", desc: "十进制到单精度", run: () => labs.coFloat.runEncode(3.1415926) },
+      { title: "解码 40490FDB", desc: "接近 π", run: () => labs.coFloat.runDecode("40490FDB") },
+      { title: "解码 C1200000", desc: "负数编码", run: () => labs.coFloat.runDecode("C1200000") },
+    ],
+  },
+  {
+    id: "co-float-add",
+    domain: "co",
+    category: "数据表示与运算",
+    title: "浮点加减过程",
+    short: "对阶、尾数运算、规格化、舍入",
+    intro: "第一版演示有限规格化单精度数的主路径：先拆字段，再对阶，随后做尾数加减、规格化和最终舍入。",
+    lab: labs.coFloatAdd,
+    controls: renderCoFloatAddControls,
+    notes: ["浮点加减先对阶，小阶尾数右移到大阶。", "对阶右移可能丢失低位，这是舍入误差的重要来源。", "尾数运算后必须规格化，最后再写回固定 32 位格式。"],
+    cases: [
+      { title: "1.5 + 0.25", desc: "同号加法主路径", run: () => labs.coFloatAdd.run(1.5, 0.25, "add") },
+      { title: "9.75 - 2.5", desc: "减法与尾数相减", run: () => labs.coFloatAdd.run(9.75, 2.5, "sub") },
+      { title: "1.0 + 0.1", desc: "观察单精度舍入", run: () => labs.coFloatAdd.run(1.0, 0.1, "add") },
     ],
   },
 ];
@@ -2614,6 +3673,124 @@ function renderSortControls() {
   });
 }
 
+function renderCoHardwareFlowControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>整机指令过程</h3>
+      <p>默认按第一条“取数”指令逐拍拆解。学生先看懂一条指令，再看完整程序。</p>
+      <div class="co-flow-actions" role="group" aria-label="整机指令过程演示方式">
+        <button type="button" class="co-flow-action is-primary" data-mode="load-detail"><strong>单条 LOAD 细讲</strong><span>完整拆解一条取数指令</span></button>
+        <button type="button" class="co-flow-action" data-mode="program"><strong>完整程序逐拍</strong><span>执行 y=a*b+c</span></button>
+      </div>
+    </section>`;
+  document.querySelectorAll(".co-flow-action").forEach((button) => {
+    button.addEventListener("click", () => {
+      useLabSteps(labs.coHardwareFlow.run(button.dataset.mode));
+    });
+  });
+}
+
+function renderCoRadixControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>二进制转换与编码</h3>
+      <p>先只看进制转换：二进制为主，八进制和十六进制都从二进制分组得到。</p>
+      <div class="input-row"><input id="coRadixValue" type="number" step="any" value="10.625"><button id="coRadixRun" class="primary-btn">开始转换</button></div>
+    </section>
+    <section class="block">
+      <h3>整数机器数补充</h3>
+      <p id="coRadixWidthHint">只有输入整数时，才需要选择机器用几个二进制位保存它；小数会跳过原码、反码、补码。</p>
+      <div class="select-row"><select id="coRadixWidth"><option value="4">4 位：只够演示小范围整数</option><option value="8" selected>8 位：课堂最常用</option><option value="16">16 位：看更大的整数</option></select></div>
+    </section>`;
+  const radixValueInput = document.querySelector("#coRadixValue");
+  const radixWidthSelect = document.querySelector("#coRadixWidth");
+  const radixWidthHint = document.querySelector("#coRadixWidthHint");
+  const updateRadixWidthState = () => {
+    const value = Number(radixValueInput.value);
+    const isInteger = Number.isFinite(value) && Number.isInteger(value);
+    radixWidthSelect.disabled = !isInteger;
+    radixWidthHint.textContent = isInteger
+      ? "当前输入是整数：下面的位数会用于演示无符号数、原码、反码、补码。"
+      : "当前输入含小数：只讲进制转换，小数的机器存储放到浮点实验里讲。";
+  };
+  radixValueInput.addEventListener("input", updateRadixWidthState);
+  updateRadixWidthState();
+  document.querySelector("#coRadixRun").addEventListener("click", () => {
+    try { useLabSteps(labs.coRadix.run(coParseDecimal("#coRadixValue", "十进制数"), coParseWidth("#coRadixWidth"))); } catch (error) { showToast(error.message); }
+  });
+}
+
+function renderCoComplementControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>补码加减</h3>
+      <p>甲和乙按补码解释。减法会转成“甲加上乙的相反数”后进入同一个加法器。</p>
+      <div class="input-row"><input id="coCompA" type="number" value="100"><input id="coCompB" type="number" value="40"></div>
+      <div class="select-row"><select id="coCompWidth"><option value="4">4 位字长</option><option value="8" selected>8 位字长</option><option value="16">16 位字长</option></select><select id="coCompOp"><option value="add">甲加乙</option><option value="sub">甲减乙</option></select></div>
+      <div class="button-row"><button id="coCompRun" class="primary-btn">开始运算</button></div>
+    </section>`;
+  document.querySelector("#coCompRun").addEventListener("click", () => {
+    try { useLabSteps(labs.coComplement.run(coParseInteger("#coCompA", "操作数甲"), coParseInteger("#coCompB", "操作数乙"), coParseWidth("#coCompWidth"), document.querySelector("#coCompOp").value)); } catch (error) { showToast(error.message); }
+  });
+}
+
+function renderCoAluControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>算术逻辑单元控制字</h3>
+      <p>加法和减法走加法器路径；按位与、按位或、按位异或走逻辑路径。减法会启用乙取反和最低位进位。</p>
+      <div class="input-row"><input id="coAluA" type="number" value="27"><input id="coAluB" type="number" value="14"></div>
+      <div class="select-row"><select id="coAluWidth"><option value="4">4 位字长</option><option value="8" selected>8 位字长</option><option value="16">16 位字长</option></select><select id="coAluOp"><option value="ADD">加法</option><option value="SUB" selected>减法</option><option value="AND">按位与</option><option value="OR">按位或</option><option value="XOR">按位异或</option></select></div>
+      <div class="button-row"><button id="coAluRun" class="primary-btn">运行控制逻辑</button></div>
+    </section>`;
+  document.querySelector("#coAluRun").addEventListener("click", () => {
+    try { useLabSteps(labs.coAlu.run(coParseInteger("#coAluA", "操作数甲"), coParseInteger("#coAluB", "操作数乙"), coParseWidth("#coAluWidth"), document.querySelector("#coAluOp").value)); } catch (error) { showToast(error.message); }
+  });
+}
+
+function renderCoFloatControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>十进制编码</h3>
+      <p>把十进制数存入 32 位单精度格式，观察最终位模式。</p>
+      <div class="input-row"><input id="coFloatValue" type="number" step="any" value="3.1415926"><button id="coFloatEncode" class="primary-btn">编码</button></div>
+    </section>
+    <section class="block">
+      <h3>十六进制解码</h3>
+      <p>输入 8 位十六进制单精度编码，例如 40490FDB。</p>
+      <div class="input-row"><input id="coFloatHex" value="40490FDB"><button id="coFloatDecode" class="mini-btn">解码</button></div>
+    </section>`;
+  document.querySelector("#coFloatEncode").addEventListener("click", () => {
+    try {
+      const value = Number(document.querySelector("#coFloatValue").value);
+      if (!Number.isFinite(value)) throw new Error("请输入有限十进制数。 ");
+      useLabSteps(labs.coFloat.runEncode(value));
+    } catch (error) { showToast(error.message); }
+  });
+  document.querySelector("#coFloatDecode").addEventListener("click", () => {
+    try { useLabSteps(labs.coFloat.runDecode(document.querySelector("#coFloatHex").value)); } catch (error) { showToast(error.message); }
+  });
+}
+
+function renderCoFloatAddControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>单精度浮点加减</h3>
+      <p>第一版只演示有限规格化单精度数。若输入 0、非规格化数或无穷值，会给出边界提示。</p>
+      <div class="input-row"><input id="coFaddA" type="number" step="any" value="1.5"><input id="coFaddB" type="number" step="any" value="0.25"></div>
+      <div class="select-row"><select id="coFaddOp"><option value="add">甲加乙</option><option value="sub">甲减乙</option></select></div>
+      <div class="button-row"><button id="coFaddRun" class="primary-btn">开始浮点运算</button></div>
+    </section>`;
+  document.querySelector("#coFaddRun").addEventListener("click", () => {
+    try {
+      const a = Number(document.querySelector("#coFaddA").value);
+      const b = Number(document.querySelector("#coFaddB").value);
+      if (!Number.isFinite(a) || !Number.isFinite(b)) throw new Error("请输入有限十进制数。 ");
+      useLabSteps(labs.coFloatAdd.run(a, b, document.querySelector("#coFaddOp").value));
+    } catch (error) { showToast(error.message); }
+  });
+}
+
 function runSingleNumber(selector, action) {
   try {
     const value = Number(document.querySelector(selector).value);
@@ -2625,10 +3802,9 @@ function runSingleNumber(selector, action) {
 }
 
 function renderTabs() {
-  els.moduleTabs.innerHTML = MODULES.map((module) => `<button class="tab-btn ${module.id === app.moduleId ? "active" : ""}" data-module="${module.id}"><strong>${escapeHtml(module.title)}</strong><span>${escapeHtml(module.short)}</span></button>`).join("");
-  els.moduleTabs.querySelectorAll(".tab-btn").forEach((button) => {
-    button.addEventListener("click", () => selectModule(button.dataset.module));
-  });
+  if (!els.moduleTabs) return;
+  els.moduleTabs.hidden = true;
+  els.moduleTabs.innerHTML = "";
 }
 
 function renderCases(module) {
@@ -2642,6 +3818,8 @@ function selectModule(moduleId) {
   stopPlayback();
   app.moduleId = moduleId;
   const module = getActiveModule();
+  document.body.classList.toggle("co-hardware-mode", module.id === "co-hardware-flow");
+  renderShellMeta(module);
   renderTabs();
   els.moduleCategory.textContent = module.category;
   els.moduleTitle.textContent = module.title;
@@ -2661,5 +3839,11 @@ els.playBtn.addEventListener("click", () => app.timer ? stopPlayback() : startPl
 els.speed.addEventListener("input", () => {
   if (app.timer) startPlayback();
 });
+
+// 允许章节树入口通过 ?module= 直达指定实验。
+const requestedModuleId = new URLSearchParams(window.location.search).get("module");
+if (MODULES.some((module) => module.id === requestedModuleId)) {
+  app.moduleId = requestedModuleId;
+}
 
 selectModule(app.moduleId);

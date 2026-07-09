@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>操作系统实验目录 - 408 交互实验台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="research-console-page compact-course-page">
+  <header class="research-topbar">
+    <a class="research-brand" href="index.html" aria-label="返回 408 计算机科学实验工作台首页">
+      <span>408</span>
+      <strong>计算机科学实验工作台</strong>
+    </a>
+    <nav class="research-nav" aria-label="课程实验域导航">
+      <a href="data-structure.html">数据结构</a>
+      <a href="computer-organization.html">组成原理</a>
+      <a class="is-active" href="operating-system.html">操作系统</a>
+      <a href="computer-network.html">计算机网络</a>
+    </nav>
+  </header>
+
+  <main class="research-shell">
+    <section class="console-layout" aria-label="操作系统实验目录">
+      <section class="protocol-board" aria-label="操作系统实验清单">
+        <div class="board-head">
+          <div>
+            <h1 id="osTitle">操作系统实验目录</h1>
+            <p>按章节选择实验，进入后再看动态演示。</p>
+          </div>
+        </div>
+
+        <details id="os-process" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第一组</span>
+              <h3>进程管理</h3>
+            </div>
+            <span class="protocol-state is-queued">待开发</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验一</span><span class="protocol-main"><strong>调度算法</strong><em>目标：展示 FCFS、SJF、RR、优先级调度下就绪队列和等待时间变化。</em></span><span class="protocol-metric">ready queue</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验二</span><span class="protocol-main"><strong>同步互斥</strong><em>目标：演示信号量、PV 操作、临界区进入和阻塞唤醒。</em></span><span class="protocol-metric">wait / signal</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验三</span><span class="protocol-main"><strong>死锁</strong><em>目标：用资源分配图和银行家算法展示安全序列判断。</em></span><span class="protocol-metric">safe sequence</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="os-memory" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第二组</span>
+              <h3>内存管理</h3>
+            </div>
+            <span class="protocol-state is-queued">待开发</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验四</span><span class="protocol-main"><strong>分页</strong><em>目标：展示页号、页内偏移、页表项和缺页异常之间的关系。</em></span><span class="protocol-metric">page / offset</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验五</span><span class="protocol-main"><strong>页面置换</strong><em>目标：对比 OPT、FIFO、LRU、Clock 的缺页和淘汰过程。</em></span><span class="protocol-metric">fault / evict</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验六</span><span class="protocol-main"><strong>地址转换</strong><em>目标：演示 TLB 命中、页表访问和物理地址生成。</em></span><span class="protocol-metric">TLB / frame</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+
+        <details id="os-file" class="protocol-section" open>
+          <summary class="protocol-head">
+            <div>
+              <span class="protocol-code">第三组</span>
+              <h3>文件与 I/O</h3>
+            </div>
+            <span class="protocol-state is-queued">待开发</span>
+          </summary>
+          <div class="protocol-table" role="list">
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验七</span><span class="protocol-main"><strong>文件分配</strong><em>目标：展示连续、链接、索引分配下文件块如何映射到磁盘块。</em></span><span class="protocol-metric">block map</span><span class="protocol-action muted">待开发</span></div>
+            <div class="protocol-row is-disabled" role="listitem" aria-disabled="true"><span class="protocol-id">实验八</span><span class="protocol-main"><strong>磁盘调度</strong><em>目标：对比 FCFS、SSTF、SCAN、C-SCAN 的磁头移动路径。</em></span><span class="protocol-metric">seek path</span><span class="protocol-action muted">待开发</span></div>
+          </div>
+        </details>
+      </section>
+    </section>
+  </main>
+</body>
+</html>
