@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>408 实验运行台</title>
-  <link rel="stylesheet" href="lab.css">
+  <link rel="stylesheet" href="lab.css?v=20260712-5">
 </head>
 <body class="lab-console-page">
   <header class="lab-topbar">
     <a id="labBrand" class="lab-brand" href="data-structure.html"><span id="labBrandCode">数据</span><strong id="labBrandText">数据结构实验工作台</strong></a>
     <nav class="lab-nav" aria-label="实验运行导航">
-      <a href="index.html">总控台</a>
-      <a id="labProtocolLink" href="data-structure.html">协议清单</a>
+      <a href="index.html">课程首页</a>
+      <a id="labProtocolLink" href="data-structure.html">返回目录</a>
     </nav>
   </header>
   <main class="course-shell">
@@ -39,11 +39,11 @@
           <p id="moduleIntro" class="module-intro"></p>
         </div>
         <div id="controlArea" class="control-area"></div>
-        <section class="block quick-block">
-          <h3>推荐演示</h3>
+        <details id="quickBlock" class="block quick-block">
+          <summary>推荐演示</summary>
           <p>案例只负责快速带入，不替代人工输入。你可以先跑案例，再继续手动操作。</p>
           <div id="caseList" class="case-list"></div>
-        </section>
+        </details>
       </aside>
 
       <section class="panel stage-panel">
@@ -57,14 +57,19 @@
             <span id="stateSummary">空状态</span>
           </div>
         </div>
+        <div class="stage-insight" aria-live="polite" aria-atomic="true">
+          <p id="stageBrief">请选择一个步骤开始观察。</p>
+          <code id="stageInvariant">关键不变量会显示在这里。</code>
+        </div>
         <div class="canvas-wrap">
           <div id="visualStage" class="visual-stage"></div>
         </div>
         <div class="player">
           <button id="prevBtn" class="mini-btn">上一步</button>
-          <button id="playBtn" class="primary-btn">播放本次操作</button>
+          <button id="playBtn" class="primary-btn" aria-pressed="false">播放流程</button>
           <button id="nextBtn" class="mini-btn">下一步</button>
-          <label class="speed-label">速度 <input id="speed" type="range" min="1" max="5" value="3"></label>
+          <button id="resetBtn" class="ghost-btn">重置</button>
+          <label class="speed-label"><span>慢</span><input id="speed" type="range" min="1" max="5" value="3" aria-label="播放速度"><span>快</span><output id="speedValue" for="speed">1×</output></label>
           <div id="stepDots" class="step-dots"></div>
         </div>
       </section>
@@ -96,6 +101,6 @@
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="lab.js"></script>
+  <script src="lab.js?v=20260712-5"></script>
 </body>
 </html>

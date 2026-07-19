@@ -1,8 +1,10 @@
 const CONFIG = {
   speedDelay: { 1: 1400, 2: 1050, 3: 760, 4: 500, 5: 320 },
+  speedLabels: { 1: "0.6×", 2: "0.8×", 3: "1×", 4: "1.5×", 5: "2×" },
   toastMs: 2400,
   maxInputItems: 36,
   coFractionDigits: 12,
+  coBuildMobileMaxWidth: 720,
   sortExternalExample: [37, 12, 89, 5, 64, 28, 73, 41, 9, 56, 18, 92],
   bTreeMaxKeys: 3,
   bTreeMinKeys: 1,
@@ -45,15 +47,20 @@ const els = {
   moduleTitle: document.querySelector("#moduleTitle"),
   moduleIntro: document.querySelector("#moduleIntro"),
   controlArea: document.querySelector("#controlArea"),
+  quickBlock: document.querySelector("#quickBlock"),
   caseList: document.querySelector("#caseList"),
   stageTitle: document.querySelector("#stageTitle"),
+  stageBrief: document.querySelector("#stageBrief"),
+  stageInvariant: document.querySelector("#stageInvariant"),
   stepCounter: document.querySelector("#stepCounter"),
   stateSummary: document.querySelector("#stateSummary"),
   visualStage: document.querySelector("#visualStage"),
   prevBtn: document.querySelector("#prevBtn"),
   playBtn: document.querySelector("#playBtn"),
   nextBtn: document.querySelector("#nextBtn"),
+  resetBtn: document.querySelector("#resetBtn"),
   speed: document.querySelector("#speed"),
+  speedValue: document.querySelector("#speedValue"),
   stepDots: document.querySelector("#stepDots"),
   stepTag: document.querySelector("#stepTag"),
   stepTitle: document.querySelector("#stepTitle"),
@@ -497,6 +504,109 @@ function barVisual(values, states = {}) {
   }).join("")}</div>`;
 }
 
+function sortCellTrack(values, stateOf = () => "", labelOf = (index) => `a[${index}]`) {
+  return `<div class="sort-cell-track">${values.map((value, index) => {
+    const state = stateOf(index, value) || "";
+    return `<div class="sort-cell ${state}"><span>${escapeHtml(labelOf(index, value))}</span><strong>${escapeHtml(value)}</strong></div>`;
+  }).join("")}</div>`;
+}
+
+function insertionVisual(values, { sortedEnd = 0, key = null, keyIndex = -1, insertIndex = -1, shiftIndex = -1 } = {}) {
+  const cells = sortCellTrack(values, (index) => {
+    if (index === insertIndex) return "insert-target";
+    if (index === shiftIndex) return "moving";
+    if (index === keyIndex) return "key-source";
+    if (index <= sortedEnd) return "settled";
+    return "pending";
+  });
+  return `<div class="sort-workbench insertion-workbench">
+    <header><strong>左侧有序区</strong><span>严格大于 key 的元素向右移动</span></header>
+    <div class="sort-zone-labels"><span style="--zone-end:${Math.max(sortedEnd + 1, 1)}">a[0..${Math.max(sortedEnd, 0)}] 已有序</span><em>待处理区</em></div>
+    ${cells}
+    <div class="sort-register ${key === null ? "is-empty" : ""}"><span>KEY 寄存器</span><strong>${key === null ? "—" : escapeHtml(key)}</strong><em>${insertIndex >= 0 ? `目标位置 a[${insertIndex}]` : "等待取出待插入元素"}</em></div>
+  </div>`;
+}
+
+function binaryInsertionVisual(values, { sortedEnd = 0, key = null, keyIndex = -1, low = -1, high = -1, mid = -1, insertAt = -1 } = {}) {
+  const cells = sortCellTrack(values, (index) => {
+    if (index === insertAt) return "insert-target";
+    if (index === mid) return "probe";
+    if (index === keyIndex) return "key-source";
+    if (index <= sortedEnd && index >= low && index <= high) return "search-range";
+    if (index <= sortedEnd) return "settled";
+    return "pending";
+  });
+  const rangeText = low >= 0 && high >= low ? `[${low}, ${high}]` : "定位完成";
+  return `<div class="sort-workbench binary-workbench">
+    <header><strong>折半定位 + 整体后移</strong><span>搜索范围 ${rangeText}</span></header>
+    ${cells}
+    <div class="binary-pointers"><span>low <b>${low >= 0 ? low : "—"}</b></span><span>mid <b>${mid >= 0 ? mid : "—"}</b></span><span>high <b>${high >= 0 ? high : "—"}</b></span><span>key <b>${key === null ? "—" : escapeHtml(key)}</b></span></div>
+  </div>`;
+}
+
+function shellVisual(values, { gap = 0, activeIndex = -1, sourceIndex = -1, done = false } = {}) {
+  const cells = sortCellTrack(values, (index) => {
+    if (done) return "settled";
+    if (index === activeIndex) return "moving";
+    if (index === sourceIndex) return "key-source";
+    return gap > 0 ? `gap-group gap-group-${index % Math.min(gap, 4)}` : "pending";
+  });
+  const groups = gap > 0 ? Array.from({ length: gap }, (_, group) => `<span>G${group}: ${values.map((_, index) => index).filter((index) => index % gap === group).join(" → ")}</span>`).join("") : "";
+  return `<div class="sort-workbench shell-workbench">
+    <header><strong>增量分组</strong><span>${done ? "gap=1 完成" : `当前 gap = ${gap || "—"}`}</span></header>
+    ${cells}
+    <div class="shell-groups">${groups || "相同颜色和连线表示同一增量组"}</div>
+  </div>`;
+}
+
+function bubbleVisual(values, { end = values.length - 1, left = -1, right = -1, swapCount = 0, done = false } = {}) {
+  const cells = sortCellTrack(values, (index) => {
+    if (done || index > end) return "settled";
+    if (index === left || index === right) return "probe";
+    return "pending";
+  });
+  return `<div class="sort-workbench bubble-workbench">
+    <header><strong>相邻比较通道</strong><span>本趟交换 ${swapCount} 次</span></header>
+    ${cells}
+    <div class="bubble-boundary"><span style="--boundary:${Math.max(end + 1, 0)}">无序区 a[0..${Math.max(end, 0)}]</span><em>右侧为最终有序区</em></div>
+  </div>`;
+}
+
+function selectionVisual(values, { sortedEnd = -1, scan = -1, min = -1, target = -1, done = false } = {}) {
+  const cells = sortCellTrack(values, (index) => {
+    if (done || index <= sortedEnd) return "settled";
+    if (index === min) return "candidate";
+    if (index === scan) return "probe";
+    if (index === target) return "insert-target";
+    return "pending";
+  });
+  return `<div class="sort-workbench selection-workbench">
+    <header><strong>最小值选择器</strong><span>每趟只确定一个最终位置</span></header>
+    ${cells}
+    <div class="selection-readout"><span>待放位置 <b>${target >= 0 ? `a[${target}]` : "—"}</b></span><span>当前最小 <b>${min >= 0 ? `${values[min]} @ a[${min}]` : "—"}</b></span><span>扫描指针 <b>${scan >= 0 ? `a[${scan}]` : "—"}</b></span></div>
+  </div>`;
+}
+
+function mergeVisual(values, { left = -1, mid = -1, right = -1, leftPart = [], rightPart = [], leftPointer = 0, rightPointer = 0, output = [], writeIndex = -1, phase = "overview", depth = 0 } = {}) {
+  const main = sortCellTrack(values, (index) => {
+    if (index === writeIndex) return "moving";
+    if (left >= 0 && index >= left && index <= right) return index <= mid ? "merge-left" : "merge-right";
+    return "pending";
+  });
+  const buffer = (items, pointer, kind) => items.length
+    ? items.map((value, index) => `<span class="merge-buffer-cell ${index < pointer ? "consumed" : index === pointer ? "head" : ""} ${kind}">${escapeHtml(value)}</span>`).join("")
+    : `<em>等待分解</em>`;
+  return `<div class="sort-workbench merge-workbench">
+    <header><strong>${phase === "split" ? "递归分解" : phase === "done" ? "区间归并完成" : "双指针归并"}</strong><span>递归深度 ${depth}</span></header>
+    ${main}
+    <div class="merge-lanes">
+      <section><span>左缓冲区</span><div>${buffer(leftPart, leftPointer, "left")}</div></section>
+      <section><span>右缓冲区</span><div>${buffer(rightPart, rightPointer, "right")}</div></section>
+      <section class="merge-output"><span>辅助数组 / 写回序列</span><div>${output.length ? output.map((value) => `<b>${escapeHtml(value)}</b>`).join("") : "<em>等待较小表头</em>"}</div></section>
+    </div>
+  </div>`;
+}
+
 function heapVisual(values, heapSize = values.length, states = {}) {
   const levels = Math.max(1, Math.floor(Math.log2(Math.max(values.length, 1))) + 1);
   const height = Math.max(280, levels * 96 + 42);
@@ -686,6 +796,80 @@ function coFractionTrace(value, base, maxSteps = 6) {
   return steps.join("；");
 }
 
+function coRadixDecimal(value) {
+  return Number(value.toFixed(6)).toString();
+}
+
+function coRadixIntegerRows(value, base = 2) {
+  const absolute = Math.abs(Math.trunc(value));
+  if (absolute === 0) return [{ current: 0, quotient: 0, remainder: 0 }];
+  const rows = [];
+  let current = absolute;
+  while (current > 0) {
+    rows.push({ current, quotient: Math.floor(current / base), remainder: current % base });
+    current = Math.floor(current / base);
+  }
+  return rows;
+}
+
+function coRadixFractionRows(value, base = 2, maxSteps = CONFIG.coFractionDigits) {
+  let fraction = Math.abs(value) - Math.floor(Math.abs(value));
+  const rows = [];
+  for (let index = 0; index < maxSteps && fraction > 1e-12; index += 1) {
+    const multiplied = fraction * base;
+    const digit = Math.floor(multiplied + 1e-12);
+    const remainder = multiplied - digit;
+    rows.push({ fraction, multiplied, digit, remainder });
+    fraction = remainder;
+  }
+  return { rows, terminated: fraction <= 1e-12 };
+}
+
+function coRadixGroupedBits(bits, groupSize) {
+  const clean = String(bits).replace(/\.\.\.$/, "");
+  const [rawIntegerText, fractionText = ""] = clean.split(".");
+  const sign = rawIntegerText.startsWith("-") ? "-" : "";
+  const integerText = sign ? rawIntegerText.slice(1) : rawIntegerText;
+  const integerPadding = (groupSize - (integerText.length % groupSize)) % groupSize;
+  const fractionPadding = (groupSize - (fractionText.length % groupSize)) % groupSize;
+  const paddedInteger = `${"0".repeat(integerPadding)}${integerText}`;
+  const paddedFraction = `${fractionText}${"0".repeat(fractionPadding)}`;
+  const integerGroups = paddedInteger.match(new RegExp(`.{1,${groupSize}}`, "g")) || ["0"];
+  const fractionGroups = paddedFraction ? paddedFraction.match(new RegExp(`.{1,${groupSize}}`, "g")) : [];
+  const grouped = fractionGroups.length ? `${integerGroups.join(" ")}.${fractionGroups.join(" ")}` : integerGroups.join(" ");
+  return `${sign}${grouped}`;
+}
+
+function coRadixStepHeader(label, method, value, active = false) {
+  return `<header class="co-radix-method-head ${active ? "is-active" : ""}"><div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div><em>${escapeHtml(method)}</em></header>`;
+}
+
+function coRadixIntegerTable(rows, active = false) {
+  const body = rows.map((row) => `<div class="co-radix-trace-row ${active ? "is-active" : ""}"><span>${escapeHtml(row.current)}</span><strong>${escapeHtml(`${row.current} ÷ 2 = ${row.quotient}`)}</strong><b>余 ${escapeHtml(row.remainder)}</b></div>`).join("");
+  return `<div class="co-radix-trace"><div class="co-radix-trace-head"><span>当前值</span><span>除以 2</span><span>留下的位</span></div>${body}</div>`;
+}
+
+function coRadixFractionTable(rows, active = false) {
+  const body = rows.map((row) => `<div class="co-radix-trace-row ${active ? "is-active" : ""}"><span>${escapeHtml(coRadixDecimal(row.fraction))}</span><strong>${escapeHtml(`${coRadixDecimal(row.fraction)} × 2 = ${coRadixDecimal(row.multiplied)}`)}</strong><b>取整 ${escapeHtml(row.digit)}<small>剩余 ${escapeHtml(coRadixDecimal(row.remainder))}</small></b></div>`).join("");
+  return `<div class="co-radix-trace"><div class="co-radix-trace-head"><span>当前小数</span><span>乘以 2</span><span>取整 / 剩余</span></div>${body || `<p class="co-radix-empty">没有小数部分，跳过乘 2 取整。</p>`}</div>`;
+}
+
+function coRadixPlaceholder(text) {
+  return `<div class="co-radix-placeholder">${escapeHtml(text)}</div>`;
+}
+
+function coRadixVisual({ value, binary, octal, hex, integerPart, fractionPart, integerRows, fractionRows, terminated, focus = "split", showGroups = false }) {
+  const sign = value < 0 ? "-" : "";
+  const integerBits = integerRows.map((row) => row.remainder).reverse().join("");
+  const fractionBits = fractionRows.map((row) => row.digit).join("");
+  const integerOutput = `${sign}${integerBits || "0"}`;
+  const fractionOutput = fractionBits ? `.${fractionBits}${terminated ? "" : "..."}` : "";
+  const result = showGroups ? `<section class="co-radix-result"><div class="co-radix-result-head"><span>二进制主线</span><strong>${escapeHtml(binary)}</strong></div><div class="co-radix-group-list"><div><span>八进制</span><strong>${escapeHtml(octal)}</strong><small>${escapeHtml(coRadixGroupedBits(binary, 3))}</small></div><div><span>十六进制</span><strong>${escapeHtml(hex)}</strong><small>${escapeHtml(coRadixGroupedBits(binary, 4))}</small></div></div></section>` : "";
+  const integerContent = focus === "split" ? coRadixPlaceholder("下一步：从整数部分反复除以 2，记录余数") : coRadixIntegerTable(integerRows, focus === "integer");
+  const fractionContent = focus === "split" || focus === "integer" ? coRadixPlaceholder("下一步：从小数部分反复乘以 2，记录取出的整数位") : coRadixFractionTable(fractionRows, focus === "fraction");
+  return `<div class="co-radix-visual"><div class="co-radix-summary"><div><span>输入十进制数</span><strong>${escapeHtml(value)}</strong></div><b>→</b><div><span>二进制结果</span><strong>${escapeHtml(`${integerOutput}${fractionOutput}`)}</strong></div></div><div class="co-radix-methods"><section class="co-radix-method ${focus === "integer" ? "is-focused" : ""}">${coRadixStepHeader("整数部分", "除 2 取余，余数倒序", `${sign}${integerPart}`, focus === "integer")}${integerContent}<p class="co-radix-method-note">从最后一行向上读余数：${escapeHtml(integerBits || "0")}</p></section><section class="co-radix-method ${focus === "fraction" ? "is-focused" : ""}">${coRadixStepHeader("小数部分", "乘 2 取整，剩余小数继续", fractionPart ? coRadixDecimal(fractionPart) : "0", focus === "fraction")}${fractionContent}<p class="co-radix-method-note">依次读取每次的整数部分：${escapeHtml(fractionBits || "无")}${terminated ? "" : "，循环未结束，当前展示为截断"}</p></section></div>${result}</div>`;
+}
+
 function coBitCells(bits, states = {}) {
   return String(bits).split("").map((bit, index) => `<span class="co-bit ${states[index] || ""}"><b>${bit}</b><i>${index}</i></span>`).join("");
 }
@@ -701,6 +885,54 @@ function coMetrics(items) {
 
 function coWordVisual(title, rows, metrics = [], note = "") {
   return `<div class="co-visual"><div class="co-visual-title"><strong>${escapeHtml(title)}</strong><span>位级观察</span></div>${metrics.length ? coMetrics(metrics) : ""}<div class="co-word-table">${rows.join("")}</div>${note ? `<p class="co-note">${escapeHtml(note)}</p>` : ""}</div>`;
+}
+
+function coPerformanceNumber(value, digits = 2) {
+  return Number(Number(value).toFixed(digits)).toString();
+}
+
+function coPerformanceFormatTimeNs(value) {
+  if (value >= 1e6) return `${coPerformanceNumber(value / 1e6)} ms`;
+  if (value >= 1e3) return `${coPerformanceNumber(value / 1e3)} μs`;
+  return `${coPerformanceNumber(value)} ns`;
+}
+
+function coPerformanceFormatIps(value) {
+  if (value >= 1e9) return `${coPerformanceNumber(value / 1e9)} × 10^9 条/秒`;
+  return `${coPerformanceNumber(value / 1e6)} × 10^6 条/秒`;
+}
+
+function coPerformanceFormatFlops(value) {
+  if (value >= 1e12) return `${coPerformanceNumber(value / 1e12)} TFLOPS`;
+  if (value >= 1e9) return `${coPerformanceNumber(value / 1e9)} GFLOPS`;
+  return `${coPerformanceNumber(value / 1e6)} MFLOPS`;
+}
+
+function coPerformanceRequestVisual(metrics) {
+  const rows = CO_PERFORMANCE_REQUESTS.map((request) => {
+    const waitMs = request.startMs - request.arrivalMs;
+    const serviceMs = request.finishMs - request.startMs;
+    const responseMs = request.finishMs - request.arrivalMs;
+    const style = `--arrival:${(request.arrivalMs / CO_PERFORMANCE_WINDOW_MS) * 100}%;--wait:${(waitMs / CO_PERFORMANCE_WINDOW_MS) * 100}%;--service:${(serviceMs / CO_PERFORMANCE_WINDOW_MS) * 100}%;`;
+    return `<div class="co-perf-request-row"><strong>${escapeHtml(request.label)}</strong><div class="co-perf-request-track" style="${style}" aria-label="${escapeHtml(`${request.label}：到达 ${request.arrivalMs} ms，完成 ${request.finishMs} ms，响应 ${responseMs} ms`)}"><span class="co-perf-arrival"></span><span class="co-perf-wait"></span><span class="co-perf-service"></span></div><span class="co-perf-request-meta">到达 ${request.arrivalMs} ms · 完成 ${request.finishMs} ms · 响应 ${responseMs} ms</span></div>`;
+  }).join("");
+  return `<div class="co-visual co-perf-visual"><div class="co-visual-title"><strong>系统层：请求的等待与完成</strong><span>3 个请求 / ${CO_PERFORMANCE_WINDOW_MS} ms</span></div>${coMetrics([{ label: "吞吐量", value: `${coPerformanceNumber(metrics.throughput)} 请求/秒` }, { label: "平均响应", value: `${coPerformanceNumber(metrics.averageResponseMs)} ms` }, { label: "最长响应", value: `${metrics.maxResponseMs} ms` }])}<section class="co-perf-request-board"><header><span>到达</span><span>排队等待</span><span>正在处理</span><span>完成</span></header><div class="co-perf-request-scale"><span>0 ms</span><span>100 ms</span><span>200 ms</span><span>300 ms</span><span>${CO_PERFORMANCE_WINDOW_MS} ms</span></div>${rows}<p>同一段时间内完成的请求数决定吞吐量；每个请求从到达到完成的等待时长，才是它自己的响应时间。</p></section></div>`;
+}
+
+function coPerformanceCpuVisual(metrics, focus, showUnits = false) {
+  const activeTickCount = focus === "clock" ? 1 : focus === "cpi" ? 6 : CO_PERFORMANCE_CLOCK_TICKS;
+  const ticks = Array.from({ length: CO_PERFORMANCE_CLOCK_TICKS }, (_, index) => `<span class="co-perf-clock-tick ${index < activeTickCount ? "is-active" : ""}">${index + 1}</span>`).join("");
+  const focusClass = `is-${focus}`;
+  const unitBoard = showUnits
+    ? `<section class="co-perf-unit-board"><div><span>MIPS</span><strong>${coPerformanceNumber(metrics.mips)} MIPS</strong><p>每秒执行 ${coPerformanceNumber(metrics.mips)} × 10^6 条指令。不同指令集之间，不能只用 MIPS 下结论。</p></div><div><span>FLOPS</span><strong>${coPerformanceFormatFlops(metrics.floatingOpsPerSecond)}</strong><p>假设浮点任务每秒完成 1 × 10^9 次浮点运算。它只描述浮点运算吞吐。</p></div></section>`
+    : "";
+  const metricsHtml = coMetrics([
+    { label: "主频 f", value: `${coPerformanceNumber(metrics.frequencyGHz)} GHz` },
+    { label: "周期 T", value: `${coPerformanceNumber(metrics.clockPeriodNs)} ns` },
+    { label: "平均 CPI", value: coPerformanceNumber(metrics.averageCpi) },
+    { label: "CPU 时间", value: coPerformanceFormatTimeNs(metrics.executionTimeNs) },
+  ]);
+  return `<div class="co-visual co-perf-visual"><div class="co-visual-title"><strong>CPU 层：程序 P 的执行代价</strong><span>${escapeHtml(metrics.caseLabel)}</span></div>${metricsHtml}<section class="co-perf-cpu-board ${focusClass}"><div class="co-perf-cpu-chain"><div><span>程序 P</span><strong>${metrics.instructionCount} 条指令</strong><small>IC</small></div><i aria-hidden="true">×</i><div><span>平均 CPI</span><strong>${coPerformanceNumber(metrics.averageCpi)} 拍/条</strong><small>每条指令平均占用</small></div><i aria-hidden="true">=</i><div><span>总时钟周期</span><strong>${coPerformanceNumber(metrics.totalCycles)} 拍</strong><small>IC × CPI</small></div></div><section class="co-perf-clock-board"><header><span>主频 ${coPerformanceNumber(metrics.frequencyGHz)} GHz</span><strong>1 拍 = ${coPerformanceNumber(metrics.clockPeriodNs)} ns</strong></header><div class="co-perf-clock-rail">${ticks}<em>… 共 ${coPerformanceNumber(metrics.totalCycles)} 拍</em></div></section><div class="co-perf-derived"><div><span>IPS</span><strong>${coPerformanceFormatIps(metrics.ips)}</strong><small>每秒执行多少条指令</small></div><div><span>CPU 执行时间</span><strong>${coPerformanceFormatTimeNs(metrics.executionTimeNs)}</strong><small>${coPerformanceNumber(metrics.totalCycles)} 拍 × ${coPerformanceNumber(metrics.clockPeriodNs)} ns</small></div></div>${unitBoard}</section></div>`;
 }
 
 function coFlagMetrics(resultSigned, resultUnsigned, width, flags = {}) {
@@ -827,11 +1059,19 @@ function coOperationLabel(op) {
   }[op] || op;
 }
 
+function coFloatFieldVisual(label, bits, kind, bitHigh, detail) {
+  const cells = String(bits).split("").map((bit, index) => `<span class="co-float-bit"><b>${bit}</b><i>${bitHigh - index}</i></span>`).join("");
+  return `<section class="co-float-field ${kind}"><header><strong>${escapeHtml(label)}</strong><span>${bits.length} 位</span></header><div class="co-float-field-bits" style="--field-count:${bits.length}">${cells}</div><p>${escapeHtml(detail)}</p></section>`;
+}
+
 function coFloatVisual(info, metrics = []) {
   const signBits = info.bitsText.slice(0, 1);
   const exponentBits = info.bitsText.slice(1, 9);
   const fractionBits = info.bitsText.slice(9);
-  return `<div class="co-visual co-float-visual"><div class="co-visual-title"><strong>${coHex32(info.bits)}</strong><span>${escapeHtml(coFloatKindLabel(info.kind))}</span></div>${coMetrics(metrics)}<div class="co-float-word"><section class="sign"><strong>符号位</strong>${coBitCells(signBits)}<em>${escapeHtml(info.signText)}</em></section><section class="exponent"><strong>阶码字段</strong>${coBitCells(exponentBits)}<em>存储阶码=${info.exponent}，真实阶码=${info.unbiased}</em></section><section class="fraction"><strong>尾数字段</strong>${coBitCells(fractionBits)}<em>${escapeHtml(info.fractionBits.slice(0, 10))}...</em></section></div><p class="co-note">${escapeHtml(info.formula)}</p></div>`;
+  const isNormal = info.kind === "normal";
+  const exponentRule = isNormal ? `${info.exponent} - 127 = ${info.unbiased}` : info.exponent === 0 ? "E = 0，按零或非规格化数解释" : "E = 255，按无穷大或 NaN 解释";
+  const hiddenBit = isNormal ? "1" : "0";
+  return `<div class="co-visual co-float-visual"><div class="co-float-header"><div><span>IEEE 754 · binary32</span><strong>${coHex32(info.bits)}</strong></div><em>${escapeHtml(coFloatKindLabel(info.kind))}</em></div>${coMetrics(metrics)}<div class="co-float-axis"><span>bit 31</span><span>bit 30 - 23</span><span>bit 22 - 0</span></div><div class="co-float-word">${coFloatFieldVisual("S", signBits, "sign", 31, `符号位：${info.sign} 表示${info.signText}`)}${coFloatFieldVisual("E · 阶码字段", exponentBits, "exponent", 30, `存储阶码 ${info.exponent}`)}${coFloatFieldVisual("F · 尾数字段", fractionBits, "fraction", 22, "保存有效尾数的小数部分")}</div><div class="co-float-decode"><div><span>符号因子</span><strong>(-1)^${info.sign} = ${info.sign ? "-1" : "+1"}</strong></div><div><span>真实阶码</span><strong>${escapeHtml(exponentRule)}</strong></div><div><span>有效尾数</span><strong>${hiddenBit}.${escapeHtml(fractionBits)}</strong></div></div><div class="co-float-equation"><span>数值解释</span><strong>${escapeHtml(info.formula)}</strong><small>当前十进制值：${escapeHtml(info.value)}</small></div></div>`;
 }
 
 class CoBaseLab {
@@ -845,6 +1085,257 @@ class CoBaseLab {
       { title: "未执行", text, meta: "暂不支持", kind: "bad" },
       { title: "建议", text: "换成有限规格化数或较小整数后再演示。", meta: "推荐路径", kind: "path" },
     ]))];
+  }
+}
+
+const CO_BUILD_DEFAULT_MESSAGE = "Hello, 408!";
+
+const CO_PERFORMANCE_WINDOW_MS = 360;
+const CO_PERFORMANCE_CLOCK_TICKS = 12;
+const CO_PERFORMANCE_FLOATING_OPS_PER_SECOND = 1e9;
+const CO_PERFORMANCE_REQUESTS = [
+  { label: "请求 A", arrivalMs: 0, startMs: 0, finishMs: 120 },
+  { label: "请求 B", arrivalMs: 100, startMs: 120, finishMs: 240 },
+  { label: "请求 C", arrivalMs: 200, startMs: 240, finishMs: 360 },
+];
+const CO_PERFORMANCE_CASES = [
+  { id: "baseline", label: "基础示例", desc: "1 GHz · 100 条 · CPI 2", frequencyGHz: 1, instructionCount: 100, averageCpi: 2 },
+  { id: "frequency", label: "主频翻倍", desc: "2 GHz · 100 条 · CPI 2", frequencyGHz: 2, instructionCount: 100, averageCpi: 2 },
+  { id: "cpi", label: "CPI 降低", desc: "1 GHz · 100 条 · CPI 1", frequencyGHz: 1, instructionCount: 100, averageCpi: 1 },
+];
+
+// 使用固定课堂模型，避免浏览器真实跑分受设备和后台任务影响。
+function coPerformanceMetrics(caseData) {
+  const totalCycles = caseData.instructionCount * caseData.averageCpi;
+  const clockPeriodNs = 1 / caseData.frequencyGHz;
+  const executionTimeNs = totalCycles * clockPeriodNs;
+  const ips = (caseData.frequencyGHz * 1e9) / caseData.averageCpi;
+  const responseTimes = CO_PERFORMANCE_REQUESTS.map((request) => request.finishMs - request.arrivalMs);
+  return {
+    ...caseData,
+    caseLabel: `${caseData.label} · ${caseData.desc}`,
+    totalCycles,
+    clockPeriodNs,
+    executionTimeNs,
+    ips,
+    mips: ips / 1e6,
+    floatingOpsPerSecond: CO_PERFORMANCE_FLOATING_OPS_PER_SECOND,
+    throughput: CO_PERFORMANCE_REQUESTS.length / (CO_PERFORMANCE_WINDOW_MS / 1000),
+    averageResponseMs: responseTimes.reduce((total, value) => total + value, 0) / responseTimes.length,
+    maxResponseMs: Math.max(...responseTimes),
+  };
+}
+
+function coBuildLine(code = "", annotation = "") {
+  return { code, annotation };
+}
+
+function coBuildCodeLines(lines, focusLines = []) {
+  const focus = new Set(focusLines);
+  return lines.map((line, index) => {
+    const entry = typeof line === "string" ? coBuildLine(line) : line;
+    const code = entry.code || "";
+    const annotation = entry.annotation || "";
+    const classes = [
+      "co-build-code-line",
+      focus.has(index) ? "is-focus" : "",
+      annotation ? "has-annotation" : "",
+      !code && annotation ? "is-comment-only" : "",
+      !code && !annotation ? "is-empty" : "",
+    ].filter(Boolean).join(" ");
+    const note = annotation ? `<span class="co-build-code-note">${escapeHtml(annotation)}</span>` : "";
+    return `<span class="${classes}"><i aria-hidden="true">${String(index + 1).padStart(2, "0")}</i><code>${escapeHtml(code || " ")}</code>${note}</span>`;
+  }).join("");
+}
+
+function coBuildArtifactPanel(role, artifact) {
+  return `<section class="co-build-file-panel ${artifact.tone || ""}" aria-label="${escapeHtml(`${role} ${artifact.file}`)}">
+    <header><div><span>${escapeHtml(role)}</span><strong>${escapeHtml(artifact.file)}</strong></div><em>${escapeHtml(artifact.kind)}</em></header>
+    <p>${escapeHtml(artifact.note)}</p>
+    <pre>${coBuildCodeLines(artifact.lines, artifact.focus)}</pre>
+  </section>`;
+}
+
+function coBuildStages() {
+  const source = [
+    coBuildLine("#include <stdio.h>", "引入 printf 的函数声明"),
+    coBuildLine(`#define MESSAGE "${CO_BUILD_DEFAULT_MESSAGE}"`, "定义一个文本宏"),
+    coBuildLine(),
+    coBuildLine("int main(void) {"),
+    coBuildLine("    printf(\"%s\\n\", MESSAGE);", "调用 printf，并使用 MESSAGE 宏"),
+    coBuildLine("    return 0;", "main 正常结束"),
+    coBuildLine("}"),
+  ];
+  const preprocessed = [
+    coBuildLine("extern int printf(const char *format, ...);", "stdio.h 展开后的关键声明"),
+    coBuildLine(),
+    coBuildLine("int main(void) {"),
+    coBuildLine(`    printf("%s\\n", "${CO_BUILD_DEFAULT_MESSAGE}");`, "MESSAGE 已被替换"),
+    coBuildLine("    return 0;", "普通 C 语句保持不变"),
+    coBuildLine("}"),
+  ];
+  const assembly = [
+    coBuildLine("", "AT&T 语法：源操作数在前，目标寄存器在后"),
+    coBuildLine(".section .rodata", "只读数据区域"),
+    coBuildLine(`.LC0: .string "${CO_BUILD_DEFAULT_MESSAGE}"`, "printf 的第 2 个参数"),
+    coBuildLine(".LC1: .string \"%s\\n\"", "printf 的第 1 个参数（格式串）"),
+    coBuildLine(".section .text", "机器指令区域"),
+    coBuildLine(".globl main", "让链接器能够找到 main"),
+    coBuildLine("main:", "main 函数入口"),
+    coBuildLine("    leaq .LC0(%rip), %rsi", "rsi = 字符串 .LC0 的地址"),
+    coBuildLine("    leaq .LC1(%rip), %rdi", "rdi = 格式串 .LC1 的地址"),
+    coBuildLine("    xorl %eax, %eax", "eax 清零：printf 没有浮点参数"),
+    coBuildLine("    call printf@PLT", "调用外部函数 printf"),
+    coBuildLine("    xorl %eax, %eax", "eax 清零：main 返回 0"),
+    coBuildLine("    ret", "返回调用者"),
+  ];
+  const objectFile = [
+    coBuildLine("文件类型", "可重定位目标文件（二进制）"),
+    coBuildLine("地址占位", "00 00 00 00 表示待修正地址，不是最终地址"),
+    coBuildLine("48 8D 35 00 00 00 00    leaq .LC0, %rsi", ".LC0 地址等待修正"),
+    coBuildLine("48 8D 3D 00 00 00 00    leaq .LC1, %rdi", ".LC1 地址等待修正"),
+    coBuildLine("31 C0                   xorl %eax, %eax", "eax 清零：无浮点参数"),
+    coBuildLine("E8 00 00 00 00          call printf", "printf 地址等待修正"),
+    coBuildLine("31 C0                   xorl %eax, %eax", "eax 清零：main 返回 0"),
+    coBuildLine("C3                      ret", "返回调用者"),
+    coBuildLine("符号 main", "已定义"),
+    coBuildLine("符号 printf", "未定义"),
+    coBuildLine("重定位记录", ".LC0、.LC1 和 printf 的地址需要链接器填写"),
+  ];
+  const executable = [
+    coBuildLine("文件类型", "可执行文件"),
+    coBuildLine("程序入口", "已确定"),
+    coBuildLine("代码布局", "启动代码 + main"),
+    coBuildLine("只读数据", `"${CO_BUILD_DEFAULT_MESSAGE}"`),
+    coBuildLine("外部函数", "printf 已建立链接关系"),
+    coBuildLine("保存位置", "磁盘文件 ./hello"),
+  ];
+  const process = [
+    coBuildLine("进程的虚拟内存"),
+    coBuildLine("代码区", "main 的机器指令"),
+    coBuildLine("只读数据区", `"${CO_BUILD_DEFAULT_MESSAGE}"`),
+    coBuildLine("共享库", "C 标准库"),
+    coBuildLine("运行时栈", "函数调用现场"),
+    coBuildLine("处理器", "从程序入口开始取指"),
+    coBuildLine(),
+    coBuildLine("$ ./hello"),
+    coBuildLine(CO_BUILD_DEFAULT_MESSAGE),
+    coBuildLine("$ echo $?  ->  0"),
+  ];
+
+  return [
+    {
+      tag: "预处理",
+      title: "第 1 步：预处理",
+      context: "生成可执行文件 · 1 / 4",
+      input: { file: "hello.c", kind: "C 源程序 · 文本", note: "实际示例源文件", lines: source, focus: [0, 1, 4] },
+      output: { file: "hello.i", kind: "修改后的 C 源程序 · 文本", note: "课堂关键片段：真实 hello.i 还包含大量头文件内容", lines: preprocessed, focus: [0, 3], tone: "is-output" },
+      tool: "预处理器 cpp",
+      command: "gcc -E hello.c -o hello.i",
+      oneThing: "只处理以 # 开头的预处理指令，不翻译普通 C 语句。",
+      watch: "#define 消失，MESSAGE 被替换成字符串；#include 变成 printf 的声明。",
+      result: "得到 hello.i，它仍然是 C 文本。",
+      missing: "处理器仍然看不懂 C 语言。",
+      next: "编译器把 C 语义翻译成汇编语言。",
+      advanced: ["真实 hello.i 往往很长，因为头文件会递归展开。", "条件编译和注释也在这个阶段处理。"],
+    },
+    {
+      tag: "编译",
+      title: "第 2 步：编译",
+      context: "生成可执行文件 · 2 / 4",
+      input: { file: "hello.i", kind: "修改后的 C 源程序 · 文本", note: "课堂关键片段", lines: preprocessed, focus: [2, 3] },
+      output: { file: "hello.s", kind: "汇编语言源程序 · 文本", note: "x86-64 课堂关键片段；先读每行右侧中文注释", lines: assembly, focus: [6, 7, 8, 9, 10, 11, 12], tone: "is-output" },
+      tool: "编译器 cc1",
+      command: "gcc -S hello.i -o hello.s",
+      oneThing: "理解 C 程序的含义，并把它翻译成目标处理器的汇编指令。",
+      watch: "先看右侧注释：leaq 负责取地址，xorl 负责清零，call 负责调用 printf。",
+      result: "得到 hello.s，它仍然是可阅读的文本。",
+      missing: "汇编助记符还不是处理器能直接执行的二进制编码。",
+      next: "汇编器把每条助记符编码成机器字节。",
+      advanced: ["这里的“编译”采用教材中的狭义含义：C 语言翻译为汇编语言。", "寄存器名称和指令形式取决于目标处理器与编译器。"],
+    },
+    {
+      tag: "汇编",
+      title: "第 3 步：汇编",
+      context: "生成可执行文件 · 3 / 4",
+      input: { file: "hello.s", kind: "汇编语言源程序 · 文本", note: "x86-64 课堂关键片段；每行右侧是中文解释", lines: assembly, focus: [6, 7, 8, 9, 10, 11, 12] },
+      output: { file: "hello.o", kind: "可重定位目标文件 · 二进制", note: "结构化教学视图：00 是地址占位，链接时再修正", lines: objectFile, focus: [1, 2, 3, 4, 5, 6, 7, 9, 10], tone: "is-binary" },
+      tool: "汇编器 as",
+      command: "gcc -c hello.s -o hello.o",
+      oneThing: "把汇编助记符逐条编码为处理器能够识别的机器字节。",
+      watch: "机器指令已经编码；所有 00 地址占位都由重定位记录说明，链接器稍后填写。",
+      result: "得到 hello.o，机器码已经出现。",
+      missing: "printf 在别处，调用地址尚未确定，所以 hello.o 还不能运行。",
+      next: "链接器把外部文件合并起来，并修正未知地址。",
+      advanced: ["目标文件还保存节表、符号表和重定位信息。", "E8 后面的占位值会在链接阶段根据最终地址修正。"],
+    },
+    {
+      tag: "链接",
+      title: "第 4 步：链接",
+      context: "生成可执行文件 · 4 / 4",
+      input: { file: "hello.o + 运行库", kind: "多个二进制目标文件", note: "重点观察 printf 从未知变为可连接", lines: objectFile.slice(8), focus: [1, 2] },
+      output: { file: "hello", kind: "可执行文件 · 二进制", note: "结构化教学视图", lines: executable, focus: [1, 2, 4, 5], tone: "is-binary" },
+      tool: "链接器 ld（由 gcc 驱动）",
+      command: "gcc hello.o -o hello",
+      oneThing: "合并目标文件和运行库，确定整体布局，并修正尚未确定的地址。",
+      watch: "printf 从“未定义、地址待修正”变成“已经建立链接关系”。",
+      result: "得到磁盘上的可执行文件 hello。",
+      missing: "它现在只是文件，还没有进入内存，也没有被处理器执行。",
+      next: "运行验证：操作系统把 hello 装入内存并创建进程。",
+      advanced: ["gcc 会自动加入启动代码和 C 标准库，因此课堂命令不直接写 ld。", "PIE、PLT/GOT、crt 和动态链接细节属于后续深入内容。"],
+    },
+    {
+      tag: "运行验证",
+      title: "运行验证：可执行文件成为进程",
+      context: "运行验证 · 不属于前面的四个生成步骤",
+      input: { file: "hello", kind: "磁盘上的可执行文件", note: "链接阶段的最终产物", lines: executable, focus: [0, 5] },
+      output: { file: "进程 + 终端输出", kind: "内存中的运行实例", note: "文件仍在磁盘上，操作系统另外创建进程", lines: process, focus: [0, 5, 7, 8, 9], tone: "is-running" },
+      tool: "操作系统装载器 + CPU",
+      command: "./hello",
+      oneThing: "把可执行文件映射到内存，创建进程，然后让处理器从程序入口开始取指。",
+      watch: "hello 文件本身没有变；新增的是一个运行中的进程，并产生终端输出。",
+      result: `终端输出 ${CO_BUILD_DEFAULT_MESSAGE}，程序返回 0。`,
+      missing: "没有缺口：程序已经成功运行。",
+      next: "回到第 1 步，用“输入、工具、输出、还缺什么”复述全流程。",
+      advanced: ["更精确的路径是 shell 发起执行请求，内核创建进程，装载器建立内存映射。", "程序通常先进入运行库启动代码，再调用 main；这些细节不影响本节主线。"],
+    },
+  ];
+}
+
+function coBuildStageVisual(stage) {
+  const advanced = stage.advanced.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+  return `<article class="co-build-lesson">
+    <p class="co-build-simulation-note">课堂关键片段 · 页面不会实际调用 GCC · 命令与概念采用 GCC/Linux 教学路径</p>
+    <header class="co-build-transform">
+      <span>${escapeHtml(stage.context)}</span>
+      <div class="co-build-equation">
+        <div><small>输入</small><strong>${escapeHtml(stage.input.file)}</strong><em>${escapeHtml(stage.input.kind)}</em></div>
+        <div class="co-build-tool"><strong>${escapeHtml(stage.tool)}</strong><code>$ ${escapeHtml(stage.command)}</code><i aria-hidden="true">→</i></div>
+        <div><small>输出</small><strong>${escapeHtml(stage.output.file)}</strong><em>${escapeHtml(stage.output.kind)}</em></div>
+      </div>
+    </header>
+    <section class="co-build-one-thing"><span>本步只做一件事</span><strong>${escapeHtml(stage.oneThing)}</strong></section>
+    <div class="co-build-compare">
+      ${coBuildArtifactPanel("输入", stage.input)}
+      ${coBuildArtifactPanel("输出", stage.output)}
+    </div>
+    <section class="co-build-watch"><span>请盯住这一处变化</span><strong>${escapeHtml(stage.watch)}</strong></section>
+    <section class="co-build-bridge" aria-label="本阶段结论">
+      <div><span>现在得到</span><strong>${escapeHtml(stage.result)}</strong></div>
+      <div><span>还缺什么</span><strong>${escapeHtml(stage.missing)}</strong></div>
+      <div><span>接下来</span><strong>${escapeHtml(stage.next)}</strong></div>
+    </section>
+    <details class="co-build-deep-dive"><summary>进一步了解</summary><ul>${advanced}</ul></details>
+  </article>`;
+}
+
+class CoBuildPipelineLab extends CoBaseLab {
+  constructor() { super("四步生成 + 运行验证"); }
+  intro() { return this.run()[0]; }
+  run() {
+    const stages = coBuildStages();
+    this.lastSummary = "四步生成 + 运行验证";
+    return stages.map((stage) => demoStep(stage.tag, stage.title, stage.oneThing, stage.watch, coBuildStageVisual(stage)));
   }
 }
 
@@ -1215,58 +1706,29 @@ class CoHardwareFlowLab extends CoBaseLab {
 }
 
 class CoRadixLab extends CoBaseLab {
-  constructor() { super("等待输入机器数"); }
+  constructor() { super("等待输入十进制数"); }
   intro() {
-    return demoStep("进制", "二进制转换与机器数编码", "输入十进制数，重点观察二进制；整数部分除基取余，小数部分乘基取整。", "考研进制重点：二进制为主，八进制、十六进制由二进制分组得到。", emptyVisual("二进制转换实验", "输入整数或小数后开始。"));
+    return demoStep("进制", "二进制转换", "输入十进制数，先拆出整数部分和小数部分，再分别演示除 2 取余、乘 2 取整。", "整数部分读余数的倒序；小数部分读每次乘 2 得到的整数位。", emptyVisual("二进制转换实验", "输入整数或小数后开始。"));
   }
-  run(value, width) {
-    const isIntegerInput = Number.isInteger(value);
+  run(value) {
+    const absolute = Math.abs(value);
+    const integerPart = Math.floor(absolute);
+    const fractionPart = absolute - integerPart;
+    const integerRows = coRadixIntegerRows(integerPart);
+    const fractionTrace = coRadixFractionRows(value);
     const baseValue = (base) => coFormatRadixValue(value, base);
+    const binary = baseValue(2);
+    const octal = baseValue(8);
+    const hex = baseValue(16);
     this.lastSummary = `${value} → 二进制 ${baseValue(2)}`;
-    const steps = [
-      demoStep("进制", "十进制转二进制", `先做数学意义上的进制转换：${value} 的二进制写法是 ${baseValue(2)}。${isIntegerInput ? "整数部分用除以 2 取余。" : "小数点后的部分用乘以 2 取整。"}`, isIntegerInput ? "整数转二进制：反复除以 2 取余，再倒序排列。" : "小数转二进制：反复乘以 2，依次取整数部分。", conceptVisual([
-        { title: "十进制", text: String(value), meta: "输入值", kind: "active" },
-        { title: "二进制", text: baseValue(2), meta: "基数为 2", kind: "good" },
-        { title: "八进制", text: baseValue(8), meta: "每 3 位二进制合并", kind: "path" },
-        { title: "十六进制", text: baseValue(16), meta: "每 4 位二进制合并", kind: "thread" },
-      ])),
-      demoStep("分组", "从二进制快速得到八、十六进制", "考研换算时不要重新除法。把二进制从低位向高位分组：3 位一组得八进制，4 位一组得十六进制。", "八进制看 3 位，十六进制看 4 位。", conceptVisual([
-        { title: "二进制主线", text: baseValue(2), meta: "先得到它", kind: "active" },
-        { title: "八进制", text: baseValue(8), meta: "3 位一组", kind: "path" },
-        { title: "十六进制", text: baseValue(16), meta: "4 位一组", kind: "thread" },
-      ])),
-    ];
-    if (!isIntegerInput) {
-      steps.push(demoStep("小数", "小数点后的乘基取整", "小数部分不能用除基取余，要反复乘以目标进制的基数；每次乘完取整数部分作为下一位。", coFractionTrace(value, 2), conceptVisual([
-        { title: "二进制小数", text: baseValue(2), meta: "乘 2 取整", kind: "good" },
-        { title: "可能无限", text: "末尾省略号表示截断", meta: `${CONFIG.coFractionDigits} 位上限`, kind: "bad" },
-        { title: "整数存储", text: "几位存整数暂不展开", meta: "浮点实验继续讲", kind: "path" },
-      ])));
-      return steps;
+    const steps = [demoStep("拆分", "先拆出整数部分和小数部分", `${value} = ${integerPart} + ${coRadixDecimal(fractionPart)}。两部分的计算方法不同：整数看除法余数，小数看乘法后取出的整数位。`, "不要把小数部分叫作“取余”：它保留的是乘 2 后剩下的小数，下一轮继续乘 2。", coRadixVisual({ value, binary, octal, hex, integerPart, fractionPart, integerRows, fractionRows: fractionTrace.rows, terminated: fractionTrace.terminated, focus: "split" }))];
+    if (integerPart > 0 || value === 0) {
+      steps.push(demoStep("整数", "整数部分：除 2 取余", `${integerPart} 不断除以 2，商继续参与下一轮，余数依次记录；最后从下往上读余数，得到整数部分的二进制。`, "被除数 ÷ 2 = 商 …… 余数；余数倒序排列。", coRadixVisual({ value, binary, octal, hex, integerPart, fractionPart, integerRows, fractionRows: fractionTrace.rows, terminated: fractionTrace.terminated, focus: "integer" })));
     }
-    const unsignedBits = coBitsOfUnsigned(coToUnsigned(value, width), width);
-    const signMagnitude = coSignMagnitudeBits(value, width);
-    const ones = coOnesComplementBits(value, width);
-    const twos = coBitsOfUnsigned(coToUnsigned(value, width), width);
-    const biased = coBiasedBits(value, width);
-    const signedRange = coSignedRange(width);
-    const unsignedRange = coUnsignedRange(width);
-    steps.push(
-      demoStep("存储", `用 ${width} 个二进制位存整数`, `进制转换解决“数怎么写”，机器数编码解决“机器里怎么存”。这里假设机器只用 ${width} 个二进制位保存这个整数。`, `无符号：0 到 2^${width}-1；补码：-2^${width - 1} 到 2^${width - 1}-1。`, conceptVisual([
-        { title: "无符号", text: `${unsignedRange.min} ~ ${unsignedRange.max}`, meta: `${width} 位`, kind: value >= 0 && value <= unsignedRange.max ? "good" : "bad" },
-        { title: "补码", text: `${signedRange.min} ~ ${signedRange.max}`, meta: `${width} 位`, kind: value >= signedRange.min && value <= signedRange.max ? "good" : "bad" },
-        { title: "存储位数", text: `${width} 位`, meta: "只影响整数机器数", kind: "path" },
-      ])),
-      demoStep("编码", "原码与反码", "原码把最高位作为符号位；负数反码是在原码数值位上逐位取反。它们都有 +0 和 -0 的历史问题。", "原码/反码负数范围：-(2^(n-1)-1)..+(2^(n-1)-1)。", coWordVisual("原码与反码", [
-        coBitRow("无符号编码", unsignedBits, `低 ${width} 位直接解释`),
-        coBitRow("原码", signMagnitude, "最高位表示符号"),
-        coBitRow("反码", ones, "负数数值位取反"),
-      ], [{ label: "输入值", value }, { label: "位宽", value: `${width} 位` }], "超界行表示该编码无法表达这个数。")),
-      demoStep("编码", "补码与移码", "补码等价于对 2^n 取模后的低 n 位，便于用同一个加法器做加法和减法。移码常用于阶码，让比较更方便。", "补码：对 2^n 取模；移码：真值加上 2^(n-1)。", coWordVisual("补码与移码", [
-        coBitRow("补码", twos, `按补码解释为 ${coSignedFromUnsigned(coToUnsigned(value, width), width)}`),
-        coBitRow("移码", biased, "整体平移后的编码"),
-      ], [{ label: "输入值", value }, { label: "补码解释", value: coSignedFromUnsigned(coToUnsigned(value, width), width) }], "同一位串进入算术逻辑单元后不会携带“十进制正负”的标签，解释规则来自上下文。")),
-    );
+    if (fractionPart > 1e-12) {
+      steps.push(demoStep("小数", "小数部分：乘 2 取整", `小数部分反复乘 2，每次只取结果的整数部分作为下一位；乘完剩下的小数继续参与下一轮。${fractionTrace.terminated ? "本例刚好结束。" : `展示前 ${CONFIG.coFractionDigits} 位，后续仍在循环。`}`, "当前小数 × 2 = 整数位 + 下一轮小数；整数位按正序排列。", coRadixVisual({ value, binary, octal, hex, integerPart, fractionPart, integerRows, fractionRows: fractionTrace.rows, terminated: fractionTrace.terminated, focus: "fraction" })));
+    }
+    steps.push(demoStep("分组", "拼接二进制，再分组得到 8 / 16 进制", `整数部分和小数部分拼接成 ${binary}。八进制从小数点向两侧每 3 位分组，十六进制每 4 位分组。`, "2³ = 8；2⁴ = 16。分组只是在二进制上重新标记，不需要重新计算。", coRadixVisual({ value, binary, octal, hex, integerPart, fractionPart, integerRows, fractionRows: fractionTrace.rows, terminated: fractionTrace.terminated, focus: "group", showGroups: true })));
     return steps;
   }
 }
@@ -1353,7 +1815,7 @@ class CoAluLab extends CoBaseLab {
 class CoFloatLab extends CoBaseLab {
   constructor() { super("等待单精度编码"); }
   intro() {
-    return demoStep("浮点", "单精度浮点编码器", "输入十进制数编码为 32 位单精度浮点，或输入 32 位十六进制反解符号位、阶码和尾数。", "数值 = 符号 × 有效尾数 × 2^真实阶码。", emptyVisual("单精度浮点实验", "输入十进制或十六进制位串后开始。"));
+    return demoStep("浮点", "IEEE 754 单精度表示", "输入十进制数编码为 32 位 binary32，或输入 8 位十六进制编码反解符号位、阶码和尾数。", "数值 = 符号因子 × 有效尾数 × 2^真实阶码。", emptyVisual("IEEE 754 单精度实验", "输入十进制数或十六进制位串后开始。"));
   }
   runEncode(value) {
     const bits = coFloatBitsFromNumber(value);
@@ -1431,6 +1893,24 @@ class CoFloatAddLab extends CoBaseLab {
   }
 }
 
+class CoPerformanceLab extends CoBaseLab {
+  constructor() { super("等待性能指标示例"); }
+  intro() {
+    return this.run(CO_PERFORMANCE_CASES[0])[0];
+  }
+  run(caseData) {
+    const metrics = coPerformanceMetrics(caseData);
+    this.lastSummary = `${coPerformanceFormatTimeNs(metrics.executionTimeNs)} · ${coPerformanceNumber(metrics.mips)} MIPS`;
+    return [
+      demoStep("系统层", "吞吐量与响应时间", `三个请求在 ${CO_PERFORMANCE_WINDOW_MS} ms 内依次完成，系统吞吐量是每秒完成多少请求；请求 B 和 C 因为等待前面的请求，响应时间会更长。`, "吞吐量 = 完成请求数 / 观察时长；响应时间 = 完成时刻 - 到达时刻。", coPerformanceRequestVisual(metrics)),
+      demoStep("时钟", "主频决定每拍多久", `当前主频为 ${coPerformanceNumber(metrics.frequencyGHz)} GHz，表示每秒 ${coPerformanceNumber(metrics.frequencyGHz)} × 10⁹ 拍，因此一个时钟周期是 ${coPerformanceNumber(metrics.clockPeriodNs)} ns。`, "时钟周期 T = 1 / 主频 f。", coPerformanceCpuVisual(metrics, "clock")),
+      demoStep("CPI", "平均每条指令要几拍", `程序 P 有 ${metrics.instructionCount} 条指令，平均 CPI 为 ${coPerformanceNumber(metrics.averageCpi)}，因此总共需要 ${coPerformanceNumber(metrics.totalCycles)} 个时钟周期。CPI 不是单条指令固定不变的数，而是这个程序的平均值。`, `总时钟周期数 = 指令数 IC × 平均 CPI = ${metrics.instructionCount} × ${coPerformanceNumber(metrics.averageCpi)} = ${coPerformanceNumber(metrics.totalCycles)}。`, coPerformanceCpuVisual(metrics, "cpi")),
+      demoStep("执行时间", "程序总共运行多久", `${coPerformanceNumber(metrics.totalCycles)} 个时钟周期，每个周期 ${coPerformanceNumber(metrics.clockPeriodNs)} ns，所以该程序的 CPU 执行时间是 ${coPerformanceFormatTimeNs(metrics.executionTimeNs)}。主频和 CPI 都会影响结果。`, `CPU 执行时间 = IC × CPI / f = ${metrics.instructionCount} × ${coPerformanceNumber(metrics.averageCpi)} / ${coPerformanceNumber(metrics.frequencyGHz)} GHz = ${coPerformanceFormatTimeNs(metrics.executionTimeNs)}。`, coPerformanceCpuVisual(metrics, "time")),
+      demoStep("指标", "IPS、MIPS 与 FLOPS", `本例的指令吞吐为 ${coPerformanceFormatIps(metrics.ips)}，也就是 ${coPerformanceNumber(metrics.mips)} MIPS。FLOPS 只统计浮点运算：这里假设浮点任务每秒完成 1 × 10^9 次运算，即 ${coPerformanceFormatFlops(metrics.floatingOpsPerSecond)}。`, "IPS = f / CPI；MIPS = IPS / 10^6；FLOPS = 每秒浮点运算次数。", coPerformanceCpuVisual(metrics, "units", true)),
+    ];
+  }
+}
+
 function hashTableVisual(table, states = {}, labels = {}, metrics = []) {
   const metricHtml = metrics.length ? `<div class="hash-metrics">${metrics.map((item) => `<span><strong>${escapeHtml(item.label)}</strong>${escapeHtml(item.value)}</span>`).join("")}</div>` : "";
   const legend = [
@@ -1467,6 +1947,79 @@ function setSteps(steps, { start = 0, play = false } = {}) {
   if (play && app.steps.length > 1) startPlayback();
 }
 
+function updatePlayerState() {
+  const hasSequence = app.steps.length > 1;
+  els.playBtn.disabled = !hasSequence;
+  els.playBtn.setAttribute("aria-pressed", String(Boolean(app.timer)));
+
+  if (!hasSequence) {
+    els.playBtn.textContent = "等待操作";
+  } else if (app.timer) {
+    els.playBtn.textContent = "暂停";
+  } else if (app.stepIndex >= app.steps.length - 1) {
+    els.playBtn.textContent = "重新播放";
+  } else {
+    els.playBtn.textContent = "播放流程";
+  }
+}
+
+const SORT_PHASE_RULES = {
+  insertion: [["准备", /初始/], ["取出 key", /取出/], ["元素后移", /后移/], ["完成插入", /插入到/]],
+  binaryInsertion: [["准备", /初始/], ["折半定位", /查找/], ["整体后移", /插入到/]],
+  shell: [["准备", /初始/], ["选择增量", /本轮增量/], ["组内移动", /后移/], ["完成", /整体有序/]],
+  bubble: [["准备", /初始/], ["相邻比较", /比较/], ["交换", /交换相邻/], ["本趟完成", /趟结束|提前结束/]],
+  quick: [["准备", /初始/], ["选择 pivot", /选择 pivot/], ["扫描分区", /比较|进入左区|留在右区/], ["固定位置", /pivot 放到|单元素区间/]],
+  selection: [["准备", /初始/], ["扫描最小值", /扫描无序区/], ["确定位置", /放到位置|排序完成/]],
+  heap: [["结构映射", /数组映射/], ["建立大根堆", /比较父节点|满足堆|交换/], ["取出堆顶", /最大值放到/], ["完成", /排序完成/]],
+  merge: [["准备", /初始/], ["递归分解", /分解区间/], ["双指针归并", /合并 \[/], ["写回", /写入|复制剩余/], ["区间完成", /已有序/]],
+  radix: [["准备", /初始/], ["选择数位", /准备按/], ["分配入桶", /放入桶/], ["稳定收集", /收集桶|处理完成/]],
+  external: [["生成初始段", /内存放不下|生成归并段/], ["多路归并", /第 .* 趟|输出最小值/], ["完成", /外部排序完成/]],
+};
+
+function getModulePhases(module) {
+  const rules = module.phaseRules || SORT_PHASE_RULES[module.sortMethod] || [];
+  return rules.map(([label, test]) => {
+    const stepIndex = app.steps.findIndex((step) => test.test(step.title));
+    return { label, stepIndex };
+  }).filter((phase) => phase.stepIndex >= 0);
+}
+
+function renderStepNavigation(module) {
+  const phases = getModulePhases(module);
+  if (!phases.length) {
+    els.stepDots.classList.remove("is-phase-nav");
+    els.stepDots.innerHTML = app.steps.map((step, index) => `<button class="step-dot ${index === app.stepIndex ? "active" : index < app.stepIndex ? "past" : ""}" data-step="${index}" aria-label="第 ${index + 1} 步：${escapeHtml(step.title)}" title="${escapeHtml(step.title)}">${index + 1}</button>`).join("");
+  } else {
+    const activePhaseIndex = Math.max(0, phases.findLastIndex((phase) => phase.stepIndex <= app.stepIndex));
+    const phaseNavLabel = module.id === "co-build-pipeline"
+      ? "源程序转换阶段"
+      : module.id === "co-performance"
+        ? "性能指标讲解阶段"
+        : "算法阶段";
+    els.stepDots.classList.add("is-phase-nav");
+    els.stepDots.innerHTML = `
+      <div class="phase-buttons" role="group" aria-label="${phaseNavLabel}">${phases.map((phase, index) => {
+        const marker = module.phaseMarkers ? module.phaseMarkers[index] : index + 1;
+        const markerHtml = marker === "" ? "" : `<span>${escapeHtml(marker)}</span>`;
+        return `<button class="step-phase ${index === activePhaseIndex ? "active" : index < activePhaseIndex ? "past" : ""}" data-step="${phase.stepIndex}" aria-current="${index === activePhaseIndex ? "step" : "false"}">${markerHtml}${escapeHtml(phase.label)}</button>`;
+      }).join("")}</div>
+      <label class="step-progress-wrap"><span>逐拍</span><input class="step-progress" type="range" min="0" max="${Math.max(app.steps.length - 1, 0)}" value="${app.stepIndex}" aria-label="当前演示步骤"><output>${app.stepIndex + 1} / ${app.steps.length}</output></label>`;
+    const progress = els.stepDots.querySelector(".step-progress");
+    progress.addEventListener("input", () => {
+      stopPlayback();
+      app.stepIndex = Number(progress.value);
+      renderStep();
+    });
+  }
+  els.stepDots.querySelectorAll("[data-step]").forEach((button) => {
+    button.addEventListener("click", () => {
+      stopPlayback();
+      app.stepIndex = Number(button.dataset.step);
+      renderStep();
+    });
+  });
+}
+
 function renderStep() {
   const current = app.steps[app.stepIndex];
   els.stageTitle.textContent = current.title;
@@ -1476,20 +2029,15 @@ function renderStep() {
   els.stepTitle.textContent = current.title;
   els.stepText.textContent = current.text;
   els.formula.textContent = current.formula;
+  if (els.stageBrief) els.stageBrief.textContent = current.text;
+  if (els.stageInvariant) els.stageInvariant.textContent = current.formula;
   els.stepCounter.textContent = `${app.stepIndex + 1} / ${app.steps.length} 步`;
   els.prevBtn.disabled = app.stepIndex === 0;
   els.nextBtn.disabled = app.stepIndex >= app.steps.length - 1;
-  els.playBtn.textContent = app.timer ? "暂停" : "播放本次操作";
   const activeModule = getActiveModule();
   els.stateSummary.textContent = activeModule.lab.summary();
-  els.stepDots.innerHTML = app.steps.map((_, index) => `<button class="step-dot ${index === app.stepIndex ? "active" : index < app.stepIndex ? "past" : ""}" data-step="${index}" aria-label="第 ${index + 1} 步"></button>`).join("");
-  els.stepDots.querySelectorAll(".step-dot").forEach((button) => {
-    button.addEventListener("click", () => {
-      stopPlayback();
-      app.stepIndex = Number(button.dataset.step);
-      renderStep();
-    });
-  });
+  renderStepNavigation(activeModule);
+  updatePlayerState();
 }
 
 function focusCurrentHashSlot() {
@@ -1502,6 +2050,7 @@ function nextStep() {
   if (app.stepIndex < app.steps.length - 1) {
     app.stepIndex += 1;
     renderStep();
+    focusBuildStageOnMobile();
     return true;
   }
   stopPlayback();
@@ -1513,20 +2062,32 @@ function prevStep() {
   if (app.stepIndex > 0) {
     app.stepIndex -= 1;
     renderStep();
+    focusBuildStageOnMobile();
   }
 }
 
+function focusBuildStageOnMobile() {
+  if (getActiveModule().id !== "co-build-pipeline" || window.innerWidth > CONFIG.coBuildMobileMaxWidth) return;
+  const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  window.requestAnimationFrame(() => els.stageTitle.scrollIntoView({ block: "start", behavior }));
+}
+
 function startPlayback() {
+  if (getActiveModule().manualOnly) return;
+  if (app.steps.length <= 1) return;
   stopPlayback(false);
-  if (app.stepIndex >= app.steps.length - 1) app.stepIndex = 0;
-  els.playBtn.textContent = "暂停";
+  if (app.stepIndex >= app.steps.length - 1) {
+    app.stepIndex = 0;
+    renderStep();
+  }
   app.timer = window.setInterval(() => nextStep(), CONFIG.speedDelay[els.speed.value] || CONFIG.speedDelay[3]);
+  updatePlayerState();
 }
 
 function stopPlayback(render = true) {
   if (app.timer) window.clearInterval(app.timer);
   app.timer = null;
-  if (render && els.playBtn) els.playBtn.textContent = "播放本次操作";
+  if (render && els.playBtn) updatePlayerState();
 }
 
 function getActiveModule() {
@@ -1573,7 +2134,11 @@ const HARDWARE_LEGEND_ITEMS = [
 
 function renderLegend(module) {
   if (!els.legendGrid) return;
-  const items = module.id === "co-hardware-flow" ? HARDWARE_LEGEND_ITEMS : DEFAULT_LEGEND_ITEMS;
+  const legendCard = els.legendGrid.closest(".note-card");
+  const items = Object.prototype.hasOwnProperty.call(module, "legendItems")
+    ? module.legendItems
+    : module.id === "co-hardware-flow" ? HARDWARE_LEGEND_ITEMS : DEFAULT_LEGEND_ITEMS;
+  if (legendCard) legendCard.hidden = items.length === 0;
   els.legendGrid.innerHTML = items.map((item) => `<span><i class="dot ${item.className}"></i>${escapeHtml(item.label)}</span>`).join("");
 }
 
@@ -1599,7 +2164,7 @@ function renderShellMeta(module) {
   document.title = `${module.title} - ${meta.brand}`;
 }
 
-function useLabSteps(steps, autoPlay = true) {
+function useLabSteps(steps, autoPlay = false) {
   setSteps(steps, { start: 0, play: autoPlay });
 }
 
@@ -2965,78 +3530,77 @@ class SortLab {
 
   insertion(values) {
     const arr = [...values];
-    this.steps.push(demoStep("插入排序", "初始序列", "直接插入排序维护左侧有序区，每次把一个新元素插入到正确位置。", "不变量：a[0..i-1] 已有序。", barVisual(arr)));
+    this.steps.push(demoStep("插入排序", "初始序列", "直接插入排序维护左侧有序区，每次把一个新元素插入到正确位置。", "不变量：a[0..i-1] 已有序。", insertionVisual(arr)));
     for (let i = 1; i < arr.length; i += 1) {
       const key = arr[i];
       let j = i - 1;
-      this.steps.push(demoStep("插入排序", `取出 a[${i}] = ${key}`, "把当前位置看作待插入元素，向左寻找插入点。", "若 a[j] > key，则 a[j] 后移。", barVisual(arr, { [i]: "active" })));
+      this.steps.push(demoStep("插入排序", `取出 a[${i}] = ${key}`, "把当前位置看作待插入元素，向左寻找插入点。", "若 a[j] > key，则 a[j] 后移。", insertionVisual(arr, { sortedEnd: i - 1, key, keyIndex: i })));
       while (j >= 0 && arr[j] > key) {
         arr[j + 1] = arr[j];
-        this.steps.push(demoStep("插入排序", `${arr[j + 1]} 后移`, "左侧元素比 key 大，需要向右移动一个位置，为 key 腾出空间。", "稳定排序：只移动大于 key 的元素。", barVisual(arr, { [j]: "path", [j + 1]: "active" })));
+        this.steps.push(demoStep("插入排序", `${arr[j + 1]} 后移`, "左侧元素比 key 大，需要向右移动一个位置，为 key 腾出空间。", "稳定排序：只移动大于 key 的元素。", insertionVisual(arr, { sortedEnd: i - 1, key, insertIndex: j, shiftIndex: j + 1 })));
         j -= 1;
       }
       arr[j + 1] = key;
-      this.steps.push(demoStep("插入排序", `插入到位置 ${j + 1}`, "本趟结束后，左侧有序区扩大 1 个元素。", "a[0..i] 已有序。", barVisual(arr, Object.fromEntries(Array.from({ length: i + 1 }, (_, index) => [index, "good"])))));
+      this.steps.push(demoStep("插入排序", `插入到位置 ${j + 1}`, "本趟结束后，左侧有序区扩大 1 个元素。", "a[0..i] 已有序。", insertionVisual(arr, { sortedEnd: i, key, insertIndex: j + 1 })));
     }
   }
 
   binaryInsertion(values) {
     const arr = [...values];
-    this.steps.push(demoStep("折半插入", "初始序列", "折半插入排序仍然是插入排序，只是用二分查找确定插入位置，移动次数并不会减少。", "比较次数约 O(nlogn)，移动次数仍 O(n^2)，稳定。", barVisual(arr)));
+    this.steps.push(demoStep("折半插入", "初始序列", "折半插入排序仍然是插入排序，只是用二分查找确定插入位置，移动次数并不会减少。", "比较次数约 O(nlogn)，移动次数仍 O(n^2)，稳定。", binaryInsertionVisual(arr)));
     for (let i = 1; i < arr.length; i += 1) {
       const key = arr[i];
       let low = 0;
       let high = i - 1;
       while (low <= high) {
         const mid = Math.floor((low + high) / 2);
-        const states = Object.fromEntries(Array.from({ length: i }, (_, index) => [index, index >= low && index <= high ? "path" : "good"]));
-        states[mid] = "active";
-        states[i] = "rotate";
-        this.steps.push(demoStep("折半插入", `在有序区查找 ${key} 的位置`, key < arr[mid] ? `${key} 小于 a[${mid}]=${arr[mid]}，插入点在左半。` : `${key} 不小于 a[${mid}]=${arr[mid]}，插入点在右半。`, "折半只优化比较次数，不优化元素后移次数。", barVisual(arr, states)));
+        this.steps.push(demoStep("折半插入", `在有序区查找 ${key} 的位置`, key < arr[mid] ? `${key} 小于 a[${mid}]=${arr[mid]}，插入点在左半。` : `${key} 不小于 a[${mid}]=${arr[mid]}，插入点在右半。`, "折半只优化比较次数，不优化元素后移次数。", binaryInsertionVisual(arr, { sortedEnd: i - 1, key, keyIndex: i, low, high, mid })));
         if (key < arr[mid]) high = mid - 1; else low = mid + 1;
       }
       for (let j = i - 1; j >= low; j -= 1) arr[j + 1] = arr[j];
       arr[low] = key;
-      this.steps.push(demoStep("折半插入", `插入到位置 ${low}`, "从插入点到 i-1 的元素整体后移，左侧有序区扩大。", "稳定性来自：相等元素插到已有相等元素之后。", barVisual(arr, Object.fromEntries(Array.from({ length: i + 1 }, (_, index) => [index, "good"])))));
+      this.steps.push(demoStep("折半插入", `插入到位置 ${low}`, "从插入点到 i-1 的元素整体后移，左侧有序区扩大。", "稳定性来自：相等元素插到已有相等元素之后。", binaryInsertionVisual(arr, { sortedEnd: i, key, insertAt: low })));
     }
   }
 
   shell(values) {
     const arr = [...values];
-    this.steps.push(demoStep("希尔排序", "初始序列", "希尔排序按增量分组做插入排序，让元素先大步移动，最后 gap=1 时基本有序。", "不稳定；复杂度与增量序列有关。", barVisual(arr)));
+    this.steps.push(demoStep("希尔排序", "初始序列", "希尔排序按增量分组做插入排序，让元素先大步移动，最后 gap=1 时基本有序。", "不稳定；复杂度与增量序列有关。", shellVisual(arr)));
     for (let gap = Math.floor(arr.length / 2); gap >= 1; gap = Math.floor(gap / 2)) {
-      this.steps.push(demoStep("希尔排序", `本轮增量 gap=${gap}`, `把相距 ${gap} 的元素分为一组，在每组内做插入排序。`, "gap 逐步缩小，最后一轮 gap=1。", barVisual(arr, Object.fromEntries(arr.map((_, index) => [index, index % gap === 0 ? "path" : ""])))));
+      this.steps.push(demoStep("希尔排序", `本轮增量 gap=${gap}`, `把相距 ${gap} 的元素分为一组，在每组内做插入排序。`, "gap 逐步缩小，最后一轮 gap=1。", shellVisual(arr, { gap })));
       for (let i = gap; i < arr.length; i += 1) {
         const temp = arr[i];
         let j = i;
         while (j >= gap && arr[j - gap] > temp) {
           arr[j] = arr[j - gap];
-          this.steps.push(demoStep("希尔排序", `${arr[j]} 按 gap 后移`, `a[${j - gap}] 大于待插入值 ${temp}，沿同一组后移。`, "希尔排序允许跨距离移动，所以通常不稳定。", barVisual(arr, { [j - gap]: "path", [j]: "active" })));
+          this.steps.push(demoStep("希尔排序", `${arr[j]} 按 gap 后移`, `a[${j - gap}] 大于待插入值 ${temp}，沿同一组后移。`, "希尔排序允许跨距离移动，所以通常不稳定。", shellVisual(arr, { gap, activeIndex: j, sourceIndex: j - gap })));
           j -= gap;
         }
         arr[j] = temp;
       }
     }
-    this.steps.push(demoStep("希尔排序", "gap=1 后整体有序", "最后一轮就是直接插入排序，但此时序列已经基本有序。", "希尔排序适合中等规模内部排序。", barVisual(arr, Object.fromEntries(arr.map((_, index) => [index, "good"])))));
+    this.steps.push(demoStep("希尔排序", "gap=1 后整体有序", "最后一轮就是直接插入排序，但此时序列已经基本有序。", "希尔排序适合中等规模内部排序。", shellVisual(arr, { gap: 1, done: true })));
   }
 
   bubble(values) {
     const arr = [...values];
-    this.steps.push(demoStep("冒泡排序", "初始序列", "冒泡排序每一趟把当前无序区最大值交换到末尾。若一趟没有交换，可提前结束。", "稳定；最好 O(n)，最坏 O(n^2)。", barVisual(arr)));
+    this.steps.push(demoStep("冒泡排序", "初始序列", "冒泡排序每一趟把当前无序区最大值交换到末尾。若一趟没有交换，可提前结束。", "稳定；最好 O(n)，最坏 O(n^2)。", bubbleVisual(arr)));
     for (let end = arr.length - 1; end > 0; end -= 1) {
       let swapped = false;
+      let swapCount = 0;
       for (let i = 0; i < end; i += 1) {
         const needSwap = arr[i] > arr[i + 1];
-        this.steps.push(demoStep("冒泡排序", `比较 a[${i}] 和 a[${i + 1}]`, needSwap ? `${arr[i]} > ${arr[i + 1]}，需要交换。` : `${arr[i]} <= ${arr[i + 1]}，保持相对顺序。`, "只交换相邻逆序对，因此冒泡排序稳定。", barVisual(arr, { [i]: "active", [i + 1]: needSwap ? "bad" : "path" })));
+        this.steps.push(demoStep("冒泡排序", `比较 a[${i}] 和 a[${i + 1}]`, needSwap ? `${arr[i]} > ${arr[i + 1]}，需要交换。` : `${arr[i]} <= ${arr[i + 1]}，保持相对顺序。`, "只交换相邻逆序对，因此冒泡排序稳定。", bubbleVisual(arr, { end, left: i, right: i + 1, swapCount })));
         if (needSwap) {
           [arr[i], arr[i + 1]] = [arr[i + 1], arr[i]];
           swapped = true;
-          this.steps.push(demoStep("冒泡排序", "交换相邻逆序对", "较大的元素继续向右冒泡。", "一趟结束后，无序区最大值到达末尾。", barVisual(arr, { [i]: "rotate", [i + 1]: "rotate" })));
+          swapCount += 1;
+          this.steps.push(demoStep("冒泡排序", "交换相邻逆序对", "较大的元素继续向右冒泡。", "一趟结束后，无序区最大值到达末尾。", bubbleVisual(arr, { end, left: i, right: i + 1, swapCount })));
         }
       }
-      this.steps.push(demoStep("冒泡排序", `第 ${arr.length - end} 趟结束`, `位置 ${end} 已经确定为当前最大值。`, "有序区从右端向左扩展。", barVisual(arr, Object.fromEntries(Array.from({ length: arr.length - end }, (_, offset) => [end + offset, "good"])))));
+      this.steps.push(demoStep("冒泡排序", `第 ${arr.length - end} 趟结束`, `位置 ${end} 已经确定为当前最大值。`, "有序区从右端向左扩展。", bubbleVisual(arr, { end: end - 1, swapCount })));
       if (!swapped) {
-        this.steps.push(demoStep("冒泡排序", "提前结束", "本趟没有发生交换，说明序列已经有序。", "冒泡排序的最好情况是 O(n)。", barVisual(arr, Object.fromEntries(arr.map((_, index) => [index, "good"])))));
+        this.steps.push(demoStep("冒泡排序", "提前结束", "本趟没有发生交换，说明序列已经有序。", "冒泡排序的最好情况是 O(n)。", bubbleVisual(arr, { end: -1, swapCount, done: true })));
         break;
       }
     }
@@ -3081,16 +3645,17 @@ class SortLab {
 
   selection(values) {
     const arr = [...values];
-    this.steps.push(demoStep("简单选择", "初始序列", "简单选择排序每一趟从无序区选出最小值，放到无序区开头。", "比较次数固定约 n(n-1)/2；通常不稳定。", barVisual(arr)));
+    this.steps.push(demoStep("简单选择", "初始序列", "简单选择排序每一趟从无序区选出最小值，放到无序区开头。", "比较次数固定约 n(n-1)/2；通常不稳定。", selectionVisual(arr)));
     for (let i = 0; i < arr.length - 1; i += 1) {
       let min = i;
       for (let j = i + 1; j < arr.length; j += 1) {
         if (arr[j] < arr[min]) min = j;
-        this.steps.push(demoStep("简单选择", `扫描无序区：当前最小 ${arr[min]}`, `比较 a[${j}]=${arr[j]} 与当前最小值。`, "每趟只交换一次，但比较次数不随初态变化。", barVisual(arr, { [i]: "path", [j]: "active", [min]: "good" })));
+        this.steps.push(demoStep("简单选择", `扫描无序区：当前最小 ${arr[min]}`, `比较 a[${j}]=${arr[j]} 与当前最小值。`, "每趟只交换一次，但比较次数不随初态变化。", selectionVisual(arr, { sortedEnd: i - 1, scan: j, min, target: i })));
       }
       if (min !== i) [arr[i], arr[min]] = [arr[min], arr[i]];
-      this.steps.push(demoStep("简单选择", `把最小值放到位置 ${i}`, "本趟确定一个最终位置。由于可能跨越相等元素交换，简单选择排序通常不稳定。", "有序区从左端向右扩展。", barVisual(arr, Object.fromEntries(Array.from({ length: i + 1 }, (_, index) => [index, "good"])))));
+      this.steps.push(demoStep("简单选择", `把最小值放到位置 ${i}`, "本趟确定一个最终位置。由于可能跨越相等元素交换，简单选择排序通常不稳定。", "有序区从左端向右扩展。", selectionVisual(arr, { sortedEnd: i, target: i })));
     }
+    this.steps.push(demoStep("简单选择", "排序完成", "所有位置都已经依次确定。", "简单选择排序的比较次数不受初始次序影响。", selectionVisual(arr, { done: true })));
   }
 
   heap(values) {
@@ -3126,29 +3691,39 @@ class SortLab {
 
   merge(values) {
     const arr = [...values];
-    this.steps.push(demoStep("归并排序", "初始序列", "二路归并排序先递归分解，再把两个有序子表合并。核心考点是稳定性和 O(n) 辅助空间。", "时间 O(nlogn)，空间 O(n)，稳定。", barVisual(arr)));
-    const mergeRange = (left, mid, right) => {
+    this.steps.push(demoStep("归并排序", "初始序列", "二路归并排序先递归分解，再把两个有序子表合并。核心考点是稳定性和 O(n) 辅助空间。", "时间 O(nlogn)，空间 O(n)，稳定。", mergeVisual(arr)));
+    const mergeRange = (left, mid, right, depth) => {
       const leftPart = arr.slice(left, mid + 1);
       const rightPart = arr.slice(mid + 1, right + 1);
       let i = 0;
       let j = 0;
       let k = left;
-      this.steps.push(demoStep("归并排序", `合并 [${left},${mid}] 与 [${mid + 1},${right}]`, "两个子区间已经各自有序，依次取较小值写回原数组。", "相等时先取左表元素，因此归并排序稳定。", barVisual(arr, Object.fromEntries(Array.from({ length: right - left + 1 }, (_, offset) => [left + offset, "path"])))));
+      const output = [];
+      this.steps.push(demoStep("归并排序", `合并 [${left},${mid}] 与 [${mid + 1},${right}]`, "两个子区间已经各自有序，依次取较小值写回原数组。", "相等时先取左表元素，因此归并排序稳定。", mergeVisual(arr, { left, mid, right, leftPart, rightPart, depth, phase: "merge" })));
       while (i < leftPart.length && j < rightPart.length) {
-        arr[k] = leftPart[i] <= rightPart[j] ? leftPart[i++] : rightPart[j++];
-        this.steps.push(demoStep("归并排序", `写入位置 ${k}`, "从两个有序表表头取较小者写回。", "归并需要辅助数组保存子表。", barVisual(arr, { [k]: "active" })));
+        const takeLeft = leftPart[i] <= rightPart[j];
+        const value = takeLeft ? leftPart[i++] : rightPart[j++];
+        arr[k] = value;
+        output.push(value);
+        this.steps.push(demoStep("归并排序", `写入 a[${k}] = ${value}`, takeLeft ? "左表表头更小或相等，先取左表。相等时保持原相对次序。" : "右表表头更小，取右表并移动右指针。", "双指针每次只前进一个，归并一段的代价是 O(right-left+1)。", mergeVisual(arr, { left, mid, right, leftPart, rightPart, leftPointer: i, rightPointer: j, output, writeIndex: k, depth, phase: "merge" })));
         k += 1;
       }
-      while (i < leftPart.length) arr[k++] = leftPart[i++];
-      while (j < rightPart.length) arr[k++] = rightPart[j++];
-      this.steps.push(demoStep("归并排序", `区间 [${left},${right}] 已有序`, "本次合并结束，形成更长的有序区间。", "归并排序每层总合并代价 O(n)。", barVisual(arr, Object.fromEntries(Array.from({ length: right - left + 1 }, (_, offset) => [left + offset, "good"])))));
+      while (i < leftPart.length || j < rightPart.length) {
+        const value = i < leftPart.length ? leftPart[i++] : rightPart[j++];
+        arr[k] = value;
+        output.push(value);
+        this.steps.push(demoStep("归并排序", `复制剩余元素 ${value}`, "一侧子表已经用完，另一侧剩余元素可按原顺序直接写回。", "剩余部分本来有序，不再需要两两比较。", mergeVisual(arr, { left, mid, right, leftPart, rightPart, leftPointer: i, rightPointer: j, output, writeIndex: k, depth, phase: "merge" })));
+        k += 1;
+      }
+      this.steps.push(demoStep("归并排序", `区间 [${left},${right}] 已有序`, "本次合并结束，形成更长的有序区间。", "归并排序每层总合并代价 O(n)。", mergeVisual(arr, { left, mid, right, leftPart, rightPart, leftPointer: i, rightPointer: j, output, depth, phase: "done" })));
     };
-    const sort = (left, right) => {
+    const sort = (left, right, depth = 0) => {
       if (left >= right) return;
       const mid = Math.floor((left + right) / 2);
-      sort(left, mid);
-      sort(mid + 1, right);
-      mergeRange(left, mid, right);
+      this.steps.push(demoStep("归并排序", `分解区间 [${left},${right}]`, `把当前区间从 mid=${mid} 处分成 [${left},${mid}] 和 [${mid + 1},${right}]。`, "递归一直分到单元素；单元素天然有序。", mergeVisual(arr, { left, mid, right, depth, phase: "split" })));
+      sort(left, mid, depth + 1);
+      sort(mid + 1, right, depth + 1);
+      mergeRange(left, mid, right, depth);
     };
     sort(0, arr.length - 1);
   }
@@ -3233,6 +3808,527 @@ class SortLab {
   }
 }
 
+let traversalNodeId = 1;
+
+class TraversalNode {
+  constructor(value) {
+    this.id = `tr-${traversalNodeId++}`;
+    this.value = value;
+    this.left = null;
+    this.right = null;
+  }
+}
+
+function buildTraversalTree(tokens) {
+  if (!tokens.length || /^(#|null|nil)$/i.test(tokens[0])) throw new Error("根节点不能为空。 ");
+  const values = tokens.filter((token) => !/^(#|null|nil)$/i.test(token));
+  if (new Set(values).size !== values.length) throw new Error("为便于观察访问状态，节点标签请不要重复。 ");
+  const nodes = tokens.map((token) => /^(#|null|nil)$/i.test(token) ? null : new TraversalNode(token));
+  nodes.forEach((node, index) => {
+    if (!node) return;
+    node.left = nodes[index * 2 + 1] || null;
+    node.right = nodes[index * 2 + 2] || null;
+  });
+  return nodes[0];
+}
+
+function traversalVisual(root, { active = null, frontier = [], visited = [], structure = "栈", caption = "" } = {}) {
+  const frontierValues = frontier.map((item) => item?.node?.value ?? item?.value ?? item).filter((value) => value !== undefined);
+  const tree = drawBinaryTree(root, {
+    activeValues: active ? [active.value ?? active] : [],
+    pathValues: frontierValues,
+    goodValues: visited,
+    caption,
+  });
+  const frontierHtml = frontierValues.length
+    ? frontierValues.map((value, index) => `<span><small>${index === frontierValues.length - 1 && structure === "栈" ? "TOP" : index === 0 && structure === "队列" ? "HEAD" : ""}</small>${escapeHtml(value)}</span>`).join("")
+    : `<em>空</em>`;
+  const outputHtml = visited.length ? visited.map((value, index) => `<span><small>${index + 1}</small>${escapeHtml(value)}</span>`).join("") : `<em>尚未访问节点</em>`;
+  return `<div class="ds-tree-workbench">
+    <div class="tree-figure">${tree}</div>
+    <div class="traversal-registers">
+      <section><header>${escapeHtml(structure)}</header><div class="frontier-register">${frontierHtml}</div></section>
+      <section><header>访问序列</header><div class="visit-register">${outputHtml}</div></section>
+    </div>
+  </div>`;
+}
+
+class TraversalLab {
+  constructor() {
+    this.steps = [];
+    this.lastSummary = "二叉树遍历：等待输入";
+  }
+
+  summary() { return this.lastSummary; }
+
+  run(tokens, method) {
+    const root = buildTraversalTree(tokens);
+    this.steps = [];
+    const runners = {
+      preorder: () => this.preorder(root),
+      inorder: () => this.inorder(root),
+      postorder: () => this.postorder(root),
+      level: () => this.levelOrder(root),
+    };
+    (runners[method] || runners.preorder)();
+    this.lastSummary = `${this.methodLabel(method)}：${tokens.filter((token) => !/^(#|null|nil)$/i.test(token)).length} 个节点`;
+    return this.steps;
+  }
+
+  methodLabel(method) {
+    return { preorder: "前序遍历", inorder: "中序遍历", postorder: "后序遍历", level: "层序遍历" }[method] || "二叉树遍历";
+  }
+
+  add(tag, title, text, formula, root, state) {
+    this.steps.push(demoStep(tag, title, text, formula, traversalVisual(root, state)));
+  }
+
+  preorder(root) {
+    const stack = [root];
+    const visited = [];
+    this.add("准备", "根节点入栈", "前序顺序是根、左、右。为了让左子树先处理，栈中要先压右孩子、再压左孩子。", "不变量：栈顶是下一次要访问的子树根。", root, { frontier: stack, visited, structure: "栈", caption: "Preorder = Root → Left → Right" });
+    while (stack.length) {
+      const node = stack.pop();
+      visited.push(node.value);
+      this.add("访问", `访问 ${node.value}`, `弹出栈顶 ${node.value} 并立即输出。`, "前序在第一次遇到节点时访问。", root, { active: node, frontier: stack, visited, structure: "栈" });
+      if (node.right) stack.push(node.right);
+      if (node.left) stack.push(node.left);
+      this.add("展开", `展开 ${node.value} 的孩子`, `按“右后左先”的栈规则加入孩子，下一步优先进入${node.left ? `左子树 ${node.left.value}` : node.right ? `右子树 ${node.right.value}` : "其它待处理子树"}。`, "LIFO：后入栈的左孩子先弹出。", root, { active: node, frontier: stack, visited, structure: "栈" });
+    }
+    this.add("完成", "前序遍历完成", `访问序列：${visited.join(" → ")}。`, "每个节点恰好入栈、出栈一次，时间 O(n)。", root, { visited, structure: "栈" });
+  }
+
+  inorder(root) {
+    const stack = [];
+    const visited = [];
+    let current = root;
+    this.add("准备", "从根节点寻找最左路径", "中序顺序是左、根、右。当前节点及其祖先先入栈，直到左边走不动。", "不变量：栈保存尚未访问、但左子树正在处理的祖先。", root, { active: current, frontier: stack, visited, structure: "栈", caption: "Inorder = Left → Root → Right" });
+    while (current || stack.length) {
+      while (current) {
+        stack.push(current);
+        this.add("入栈", `${current.value} 入栈并继续向左`, "当前节点不能立刻访问，要先完成它的左子树。", "沿左链入栈，直到 current = null。", root, { active: current, frontier: stack, visited, structure: "栈" });
+        current = current.left;
+      }
+      const node = stack.pop();
+      visited.push(node.value);
+      this.add("访问", `弹栈并访问 ${node.value}`, "左子树已经处理完，当前节点现在可以输出。", "中序访问发生在左子树返回之后。", root, { active: node, frontier: stack, visited, structure: "栈" });
+      current = node.right;
+      if (current) this.add("转向", `进入 ${node.value} 的右子树`, `右孩子 ${current.value} 成为新的 current，随后仍先寻找它的最左路径。`, "访问根后处理右子树。", root, { active: current, frontier: stack, visited, structure: "栈" });
+    }
+    this.add("完成", "中序遍历完成", `访问序列：${visited.join(" → ")}。`, "二叉搜索树的中序序列按关键字递增。", root, { visited, structure: "栈" });
+  }
+
+  postorder(root) {
+    const stack = [{ node: root, expanded: false }];
+    const visited = [];
+    this.add("准备", "根节点以未展开状态入栈", "后序顺序是左、右、根。一个节点第一次出栈时只展开，第二次出栈时才访问。", "栈帧的 expanded 标志区分“进入”和“返回”。", root, { frontier: stack, visited, structure: "栈", caption: "Postorder = Left → Right → Root" });
+    while (stack.length) {
+      const frame = stack.pop();
+      const node = frame.node;
+      if (frame.expanded) {
+        visited.push(node.value);
+        this.add("访问", `左右子树完成，访问 ${node.value}`, "带已展开标志的栈帧再次出现，说明两个孩子都已经处理完。", "后序在离开节点时访问。", root, { active: node, frontier: stack, visited, structure: "栈" });
+        continue;
+      }
+      stack.push({ node, expanded: true });
+      if (node.right) stack.push({ node: node.right, expanded: false });
+      if (node.left) stack.push({ node: node.left, expanded: false });
+      this.add("展开", `展开 ${node.value}`, "先压回当前节点的已展开帧，再压右孩子和左孩子，确保左、右、根的处理次序。", "入栈顺序：Root(返回) → Right → Left。", root, { active: node, frontier: stack, visited, structure: "栈" });
+    }
+    this.add("完成", "后序遍历完成", `访问序列：${visited.join(" → ")}。`, "删除树或计算子树属性时常用后序遍历。", root, { visited, structure: "栈" });
+  }
+
+  levelOrder(root) {
+    const queue = [root];
+    const visited = [];
+    this.add("准备", "根节点入队", "层序遍历按从上到下、从左到右的顺序访问，队列保存下一层尚未处理的节点。", "不变量：队首是下一次访问节点。", root, { frontier: queue, visited, structure: "队列", caption: "Level order = BFS on tree" });
+    while (queue.length) {
+      const node = queue.shift();
+      visited.push(node.value);
+      this.add("访问", `队首 ${node.value} 出队并访问`, "取出当前层最早进入队列的节点。", "FIFO 保证同层节点按从左到右访问。", root, { active: node, frontier: queue, visited, structure: "队列" });
+      if (node.left) queue.push(node.left);
+      if (node.right) queue.push(node.right);
+      this.add("入队", `把 ${node.value} 的孩子加入队尾`, "左孩子先入队，右孩子后入队；队列中自然形成下一层的访问顺序。", "每个节点只入队一次，额外空间 O(width)。", root, { active: node, frontier: queue, visited, structure: "队列" });
+    }
+    this.add("完成", "层序遍历完成", `访问序列：${visited.join(" → ")}。`, "层序遍历本质是二叉树上的 BFS。", root, { visited, structure: "队列" });
+  }
+}
+
+let huffmanNodeId = 1;
+
+class HuffmanNode {
+  constructor(label, weight, left = null, right = null) {
+    this.id = `hf-${huffmanNodeId++}`;
+    this.label = label;
+    this.weight = weight;
+    this.left = left;
+    this.right = right;
+  }
+}
+
+function huffmanTreeSvg(root, activeIds = []) {
+  if (!root) return emptyVisual("等待合并", "优先队列中选出两个最小权值后生成父节点。 ");
+  const active = new Set(activeIds);
+  const positions = new Map();
+  let leafCursor = 0;
+  let maxDepth = 0;
+  const layout = (node, depth) => {
+    maxDepth = Math.max(maxDepth, depth);
+    if (!node.left && !node.right) {
+      const x = 70 + leafCursor * 100;
+      leafCursor += 1;
+      positions.set(node, { x, y: 58 + depth * 88 });
+      return x;
+    }
+    const leftX = layout(node.left, depth + 1);
+    const rightX = layout(node.right, depth + 1);
+    const x = (leftX + rightX) / 2;
+    positions.set(node, { x, y: 58 + depth * 88 });
+    return x;
+  };
+  layout(root, 0);
+  const width = Math.max(520, leafCursor * 100 + 40);
+  const height = Math.max(290, (maxDepth + 1) * 88 + 54);
+  const nodes = [...positions.keys()];
+  const edges = nodes.flatMap((node) => [node.left, node.right].filter(Boolean).map((child) => {
+    const from = positions.get(node);
+    const to = positions.get(child);
+    return `<line x1="${from.x}" y1="${from.y + 25}" x2="${to.x}" y2="${to.y - 25}" class="huffman-edge"></line>`;
+  })).join("");
+  const nodeSvg = nodes.map((node) => {
+    const point = positions.get(node);
+    const selected = active.has(node.id);
+    const leaf = !node.left && !node.right;
+    return `<g class="huffman-node ${selected ? "active" : ""} ${leaf ? "leaf" : "branch"}"><circle cx="${point.x}" cy="${point.y}" r="25"></circle><text x="${point.x}" y="${point.y - 3}">${leaf ? escapeHtml(node.label) : "Σ"}</text><text class="weight" x="${point.x}" y="${point.y + 14}">${node.weight}</text></g>`;
+  }).join("");
+  return svg(edges + nodeSvg, width, height);
+}
+
+function huffmanVisual(forest, { activeIds = [], currentRoot = null, codes = {}, wpl = null } = {}) {
+  const queue = [...forest].sort((a, b) => a.weight - b.weight || a.id.localeCompare(b.id));
+  const queueHtml = queue.map((node, index) => `<span class="huffman-queue-node ${activeIds.includes(node.id) ? "active" : ""}"><small>${index + 1}</small><b>${escapeHtml(node.label)}</b><strong>${node.weight}</strong></span>`).join("");
+  const codeRows = Object.keys(codes).length
+    ? Object.entries(codes).map(([label, code]) => `<span><b>${escapeHtml(label)}</b><code>${escapeHtml(code)}</code></span>`).join("")
+    : `<em>建树完成后，从根向左记 0、向右记 1。</em>`;
+  return `<div class="huffman-workbench">
+    <section class="huffman-queue"><header><strong>最小优先队列</strong><span>每轮取前两个</span></header><div>${queueHtml}</div></section>
+    <section class="huffman-tree-stage">${huffmanTreeSvg(currentRoot, activeIds)}</section>
+    <section class="huffman-code-table"><header><strong>编码结果</strong><span>${wpl === null ? "WPL 待计算" : `WPL = ${wpl}`}</span></header><div>${codeRows}</div></section>
+  </div>`;
+}
+
+class HuffmanLab {
+  constructor() {
+    this.steps = [];
+    this.lastSummary = "哈夫曼树：等待权值";
+  }
+
+  summary() { return this.lastSummary; }
+
+  run(items) {
+    if (items.length < 2) throw new Error("至少输入两个带权字符。 ");
+    const forest = items.map((item) => new HuffmanNode(item.label, item.weight));
+    this.steps = [demoStep("准备", "按权值建立最小优先队列", "所有叶节点按权值升序排列，每轮都选择当前权值最小的两棵树。", "贪心选择：局部最小的两个权值成为最深兄弟。", huffmanVisual(forest))];
+    let currentRoot = null;
+    while (forest.length > 1) {
+      forest.sort((a, b) => a.weight - b.weight || a.id.localeCompare(b.id));
+      const left = forest.shift();
+      const right = forest.shift();
+      this.steps.push(demoStep("选择", `选出 ${left.weight} 和 ${right.weight}`, `当前最小的两棵树分别是 ${left.label}(${left.weight}) 与 ${right.label}(${right.weight})。`, "哈夫曼算法每轮只比较森林根节点权值。", huffmanVisual([left, right, ...forest], { activeIds: [left.id, right.id], currentRoot })));
+      currentRoot = new HuffmanNode(`${left.label}${right.label}`, left.weight + right.weight, left, right);
+      forest.push(currentRoot);
+      this.steps.push(demoStep("合并", `生成父节点 ${currentRoot.weight}`, `把两棵最小树作为左右孩子，新父节点权值为 ${left.weight}+${right.weight}=${currentRoot.weight}，再放回队列。`, "父权值 = 左子树权值 + 右子树权值。", huffmanVisual(forest, { activeIds: [currentRoot.id], currentRoot })));
+    }
+    const codes = {};
+    const buildCodes = (node, code = "") => {
+      if (!node.left && !node.right) {
+        codes[node.label] = code || "0";
+        return;
+      }
+      buildCodes(node.left, `${code}0`);
+      buildCodes(node.right, `${code}1`);
+    };
+    buildCodes(currentRoot);
+    const weightMap = new Map(items.map((item) => [item.label, item.weight]));
+    const wpl = Object.entries(codes).reduce((sum, [label, code]) => sum + weightMap.get(label) * code.length, 0);
+    this.steps.push(demoStep("编码", "从根到叶生成前缀编码", "左边记 0、右边记 1；每个叶子的根路径就是编码。任何字符编码都不是另一个编码的前缀。", "WPL = Σ(weight × codeLength)。", huffmanVisual(forest, { currentRoot, codes, wpl })));
+    this.lastSummary = `哈夫曼树：${items.length} 个字符，WPL=${wpl}`;
+    return this.steps;
+  }
+}
+
+function parseGraphInput(raw, weighted = false) {
+  const parts = String(raw || "").split(/[\n,，;；]+/).map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) throw new Error("请输入至少一条边，例如 A-B 或 A-B:4。 ");
+  if (parts.length > 24) throw new Error("课堂演示建议不超过 24 条边。 ");
+  const edges = parts.map((part) => {
+    const match = part.match(/^([^\s:：\-–—>]+)\s*[-–—>]\s*([^\s:：\-–—>]+)(?:\s*[:：]\s*(\d+(?:\.\d+)?))?$/);
+    if (!match) throw new Error(`无法识别边“${part}”，请使用 A-B 或 A-B:4。`);
+    const from = match[1];
+    const to = match[2];
+    const weight = weighted ? Number(match[3]) : 1;
+    if (from === to) throw new Error("当前实验不使用自环边。 ");
+    if (weighted && (!match[3] || !Number.isFinite(weight) || weight <= 0)) throw new Error(`边“${part}”需要正权值。`);
+    return { from, to, weight };
+  });
+  const nodes = [...new Set(edges.flatMap((edge) => [edge.from, edge.to]))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  if (nodes.length > 8) throw new Error("课堂演示建议不超过 8 个顶点。 ");
+  const seen = new Set();
+  const uniqueEdges = [];
+  edges.forEach((edge) => {
+    const key = [edge.from, edge.to].sort().join("::");
+    if (seen.has(key)) return;
+    seen.add(key);
+    uniqueEdges.push(edge);
+  });
+  return { nodes, edges: uniqueEdges, weighted };
+}
+
+function graphEdgeKey(from, to) {
+  return [from, to].sort().join("::");
+}
+
+function graphAdjacency(graph) {
+  const adjacency = Object.fromEntries(graph.nodes.map((node) => [node, []]));
+  graph.edges.forEach((edge) => {
+    adjacency[edge.from].push({ node: edge.to, weight: edge.weight, edge });
+    adjacency[edge.to].push({ node: edge.from, weight: edge.weight, edge });
+  });
+  Object.values(adjacency).forEach((list) => list.sort((a, b) => a.node.localeCompare(b.node, "zh-CN")));
+  return adjacency;
+}
+
+function graphSvg(graph, { activeNode = null, visited = [], frontier = [], activeEdge = null, treeEdges = [], rejectedEdges = [] } = {}) {
+  const width = 760;
+  const height = 420;
+  const centerX = width / 2;
+  const centerY = 202;
+  const radiusX = graph.nodes.length <= 4 ? 240 : 285;
+  const radiusY = graph.nodes.length <= 4 ? 125 : 150;
+  const positions = new Map(graph.nodes.map((node, index) => {
+    const angle = (-Math.PI / 2) + (index * Math.PI * 2) / graph.nodes.length;
+    return [node, { x: centerX + Math.cos(angle) * radiusX, y: centerY + Math.sin(angle) * radiusY }];
+  }));
+  const visitedSet = new Set(visited);
+  const frontierSet = new Set(frontier);
+  const treeSet = new Set(treeEdges.map((edge) => typeof edge === "string" ? edge : graphEdgeKey(edge.from, edge.to)));
+  const rejectedSet = new Set(rejectedEdges.map((edge) => typeof edge === "string" ? edge : graphEdgeKey(edge.from, edge.to)));
+  const activeKey = activeEdge ? graphEdgeKey(activeEdge.from, activeEdge.to) : "";
+  const edges = graph.edges.map((edge) => {
+    const from = positions.get(edge.from);
+    const to = positions.get(edge.to);
+    const key = graphEdgeKey(edge.from, edge.to);
+    const classes = [key === activeKey ? "active" : "", treeSet.has(key) ? "tree" : "", rejectedSet.has(key) ? "rejected" : ""].filter(Boolean).join(" ");
+    const midX = (from.x + to.x) / 2;
+    const midY = (from.y + to.y) / 2;
+    const label = graph.weighted ? `<g class="graph-weight"><rect x="${midX - 16}" y="${midY - 13}" width="32" height="24"></rect><text x="${midX}" y="${midY}">${escapeHtml(edge.weight)}</text></g>` : "";
+    return `<g class="graph-edge ${classes}"><line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}"></line>${label}</g>`;
+  }).join("");
+  const nodes = graph.nodes.map((node) => {
+    const point = positions.get(node);
+    const state = node === activeNode ? "active" : visitedSet.has(node) ? "visited" : frontierSet.has(node) ? "frontier" : "";
+    return `<g class="graph-node ${state}"><circle cx="${point.x}" cy="${point.y}" r="29"></circle><text x="${point.x}" y="${point.y}">${escapeHtml(node)}</text></g>`;
+  }).join("");
+  return svg(edges + nodes, width, height);
+}
+
+function graphValueList(values, emptyText = "空") {
+  return values.length ? values.map((value) => `<span>${escapeHtml(value)}</span>`).join("") : `<em>${escapeHtml(emptyText)}</em>`;
+}
+
+function graphVisual(graph, { activeNode = null, visited = [], frontier = [], frontierLabel = "前沿集合", activeEdge = null, treeEdges = [], rejectedEdges = [], output = [], table = "", note = "" } = {}) {
+  return `<div class="graph-workbench">
+    <div class="graph-figure">${graphSvg(graph, { activeNode, visited, frontier, activeEdge, treeEdges, rejectedEdges })}</div>
+    <div class="graph-registers">
+      <section><header>${escapeHtml(frontierLabel)}</header><div>${graphValueList(frontier)}</div></section>
+      <section><header>已确定 / 输出</header><div>${graphValueList(output.length ? output : visited, "尚未确定")}</div></section>
+    </div>
+    ${table ? `<div class="graph-table-wrap">${table}</div>` : ""}
+    ${note ? `<p class="graph-stage-note">${escapeHtml(note)}</p>` : ""}
+  </div>`;
+}
+
+function distanceTable(nodes, distances, predecessors = {}, activeNode = null, changedNode = null) {
+  return `<table class="algorithm-table"><thead><tr><th>顶点</th>${nodes.map((node) => `<th>${escapeHtml(node)}</th>`).join("")}</tr></thead><tbody><tr><th>dist</th>${nodes.map((node) => `<td class="${node === activeNode ? "active" : node === changedNode ? "changed" : ""}">${Number.isFinite(distances[node]) ? escapeHtml(distances[node]) : "∞"}</td>`).join("")}</tr><tr><th>prev</th>${nodes.map((node) => `<td>${escapeHtml(predecessors[node] ?? "—")}</td>`).join("")}</tr></tbody></table>`;
+}
+
+function floydTable(nodes, matrix, { k = -1, i = -1, j = -1, changed = false } = {}) {
+  return `<table class="algorithm-table floyd-table"><thead><tr><th>D</th>${nodes.map((node, index) => `<th class="${index === k ? "pivot" : ""}">${escapeHtml(node)}</th>`).join("")}</tr></thead><tbody>${nodes.map((node, row) => `<tr><th class="${row === k ? "pivot" : ""}">${escapeHtml(node)}</th>${nodes.map((_, column) => `<td class="${row === i && column === j ? changed ? "changed" : "active" : row === k || column === k ? "via" : ""}">${Number.isFinite(matrix[row][column]) ? escapeHtml(matrix[row][column]) : "∞"}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+class GraphLab {
+  constructor() {
+    this.steps = [];
+    this.lastSummary = "图算法：等待输入";
+  }
+
+  summary() { return this.lastSummary; }
+
+  run(graph, method, start = graph.nodes[0]) {
+    if (!graph.nodes.includes(start)) throw new Error(`起点 ${start} 不在图中。`);
+    this.steps = [];
+    const runners = {
+      dfs: () => this.dfs(graph, start),
+      bfs: () => this.bfs(graph, start),
+      dijkstra: () => this.dijkstra(graph, start),
+      floyd: () => this.floyd(graph),
+      prim: () => this.prim(graph, start),
+      kruskal: () => this.kruskal(graph),
+    };
+    (runners[method] || runners.dfs)();
+    this.lastSummary = `${this.methodLabel(method)}：|V|=${graph.nodes.length}，|E|=${graph.edges.length}`;
+    return this.steps;
+  }
+
+  methodLabel(method) {
+    return { dfs: "深度优先遍历", bfs: "广度优先遍历", dijkstra: "Dijkstra", floyd: "Floyd", prim: "Prim", kruskal: "Kruskal" }[method] || "图算法";
+  }
+
+  add(tag, title, text, formula, graph, state) {
+    this.steps.push(demoStep(tag, title, text, formula, graphVisual(graph, state)));
+  }
+
+  dfs(graph, start) {
+    const adjacency = graphAdjacency(graph);
+    const stack = [start];
+    const discovered = new Set([start]);
+    const visited = [];
+    this.add("准备", `起点 ${start} 入栈`, "深度优先遍历沿一条路径尽量向深处走，走不动时依靠栈回退。", "不变量：栈保存已经发现但尚未访问的顶点。", graph, { activeNode: start, frontier: stack, frontierLabel: "栈（右端为 TOP）", output: visited });
+    while (stack.length) {
+      const current = stack.pop();
+      visited.push(current);
+      this.add("访问", `弹栈并访问 ${current}`, `${current} 成为当前顶点，加入访问序列。`, "每个顶点只在首次发现时入栈。", graph, { activeNode: current, visited, frontier: stack, frontierLabel: "栈（右端为 TOP）", output: visited });
+      const nextNodes = adjacency[current].map((item) => item.node).filter((node) => !discovered.has(node)).reverse();
+      nextNodes.forEach((node) => {
+        discovered.add(node);
+        stack.push(node);
+      });
+      this.add("展开", `压入 ${current} 的未访问邻接点`, nextNodes.length ? `按逆序压栈 ${nextNodes.join("、")}，保证字母序较小的顶点先弹出。` : `${current} 没有新的邻接点，下一步将回退到栈顶。`, "DFS 前沿采用 LIFO。", graph, { activeNode: current, visited, frontier: stack, frontierLabel: "栈（右端为 TOP）", output: visited });
+    }
+    this.add("完成", "DFS 遍历完成", `访问序列：${visited.join(" → ")}。`, "邻接点次序不同可能得到不同 DFS 序列，但生成森林结构仍合法。", graph, { visited, output: visited, frontierLabel: "栈" });
+  }
+
+  bfs(graph, start) {
+    const adjacency = graphAdjacency(graph);
+    const queue = [start];
+    const discovered = new Set([start]);
+    const visited = [];
+    this.add("准备", `起点 ${start} 入队`, "广度优先遍历先访问离起点边数更少的顶点，队列保存下一层前沿。", "不变量：顶点入队时立即标记，避免重复入队。", graph, { activeNode: start, frontier: queue, frontierLabel: "队列（左端为 HEAD）", output: visited });
+    while (queue.length) {
+      const current = queue.shift();
+      visited.push(current);
+      this.add("访问", `队首 ${current} 出队`, `${current} 加入访问序列，随后检查它的所有邻接点。`, "BFS 前沿采用 FIFO。", graph, { activeNode: current, visited, frontier: queue, frontierLabel: "队列（左端为 HEAD）", output: visited });
+      const added = [];
+      adjacency[current].forEach(({ node }) => {
+        if (discovered.has(node)) return;
+        discovered.add(node);
+        queue.push(node);
+        added.push(node);
+      });
+      this.add("扩展", `发现 ${current} 的下一层邻接点`, added.length ? `${added.join("、")} 首次被发现并进入队尾。` : "没有新的邻接点加入队列。", "无权图中，首次发现距离就是最短边数距离。", graph, { activeNode: current, visited, frontier: queue, frontierLabel: "队列（左端为 HEAD）", output: visited });
+    }
+    this.add("完成", "BFS 遍历完成", `访问序列：${visited.join(" → ")}。`, "BFS 生成按层扩展的搜索树。", graph, { visited, output: visited, frontierLabel: "队列" });
+  }
+
+  dijkstra(graph, start) {
+    const adjacency = graphAdjacency(graph);
+    const distances = Object.fromEntries(graph.nodes.map((node) => [node, Infinity]));
+    const predecessors = {};
+    const settled = new Set();
+    distances[start] = 0;
+    this.add("初始化", `源点 ${start} 的距离设为 0`, "其它顶点暂时不可达，距离记为无穷。", "Dijkstra 要求所有边权非负。", graph, { activeNode: start, frontier: graph.nodes, frontierLabel: "未确定顶点", table: distanceTable(graph.nodes, distances, predecessors, start) });
+    while (settled.size < graph.nodes.length) {
+      const current = graph.nodes.filter((node) => !settled.has(node)).sort((a, b) => distances[a] - distances[b])[0];
+      if (!current || !Number.isFinite(distances[current])) break;
+      settled.add(current);
+      this.add("选点", `确定距离最小的顶点 ${current}`, `未确定顶点中 ${current} 的 dist=${distances[current]} 最小，因此它的最短距离不再改变。`, "贪心不变量：S 中顶点的最短距离已经确定。", graph, { activeNode: current, visited: [...settled], frontier: graph.nodes.filter((node) => !settled.has(node)), frontierLabel: "未确定顶点", output: [...settled], table: distanceTable(graph.nodes, distances, predecessors, current) });
+      adjacency[current].forEach(({ node, weight, edge }) => {
+        if (settled.has(node)) return;
+        const candidate = distances[current] + weight;
+        const old = distances[node];
+        if (candidate < old) {
+          distances[node] = candidate;
+          predecessors[node] = current;
+        }
+        this.add("松弛", `检查边 ${current}-${node}`, candidate < old ? `经 ${current} 到 ${node} 的新距离 ${candidate} 小于原值 ${Number.isFinite(old) ? old : "∞"}，更新 dist 和前驱。` : `候选距离 ${candidate} 不优于当前值 ${old}，保持不变。`, "relax(u,v)：dist[v] = min(dist[v], dist[u] + w(u,v))。", graph, { activeNode: current, activeEdge: edge, visited: [...settled], frontier: graph.nodes.filter((item) => !settled.has(item)), frontierLabel: "未确定顶点", output: [...settled], table: distanceTable(graph.nodes, distances, predecessors, current, candidate < old ? node : null) });
+      });
+    }
+    this.add("完成", "单源最短路径计算完成", `从 ${start} 出发的最短距离已经确定。`, "Dijkstra 不能直接处理负权边。", graph, { visited: [...settled], output: [...settled], table: distanceTable(graph.nodes, distances, predecessors) });
+  }
+
+  floyd(graph) {
+    const n = graph.nodes.length;
+    const matrix = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => i === j ? 0 : Infinity));
+    graph.edges.forEach((edge) => {
+      const i = graph.nodes.indexOf(edge.from);
+      const j = graph.nodes.indexOf(edge.to);
+      matrix[i][j] = Math.min(matrix[i][j], edge.weight);
+      matrix[j][i] = Math.min(matrix[j][i], edge.weight);
+    });
+    this.add("初始化", "建立初始距离矩阵 D⁽⁻¹⁾", "对角线为 0，直接相邻填边权，其它位置为无穷。", "D[i][j] 表示当前允许的中间点集合下最短距离。", graph, { frontierLabel: "允许中间点", table: floydTable(graph.nodes, matrix) });
+    for (let k = 0; k < n; k += 1) {
+      this.add("选中间点", `允许经过中间点 ${graph.nodes[k]}`, `本轮检查每一对 i、j，比较直接路径与经过 ${graph.nodes[k]} 的路径。`, "D[i][j] = min(D[i][j], D[i][k] + D[k][j])。", graph, { activeNode: graph.nodes[k], frontier: [graph.nodes[k]], frontierLabel: "本轮中间点", table: floydTable(graph.nodes, matrix, { k }) });
+      for (let i = 0; i < n; i += 1) {
+        for (let j = 0; j < n; j += 1) {
+          const candidate = matrix[i][k] + matrix[k][j];
+          if (candidate >= matrix[i][j]) continue;
+          const old = matrix[i][j];
+          matrix[i][j] = candidate;
+          this.add("更新", `更新 ${graph.nodes[i]} → ${graph.nodes[j]}`, `经过 ${graph.nodes[k]} 的距离 ${candidate} 优于原值 ${Number.isFinite(old) ? old : "∞"}。`, "最短路被拆成 i→k 与 k→j 两段。", graph, { activeNode: graph.nodes[k], frontier: [graph.nodes[k]], frontierLabel: "本轮中间点", table: floydTable(graph.nodes, matrix, { k, i, j, changed: true }) });
+        }
+      }
+    }
+    this.add("完成", "所有顶点对最短距离完成", "矩阵中的每个单元格都已允许所有顶点作为中间点。", "Floyd 时间 O(n³)，空间 O(n²)，可处理负权但不能有负环。", graph, { output: graph.nodes, table: floydTable(graph.nodes, matrix) });
+  }
+
+  prim(graph, start) {
+    const selected = new Set([start]);
+    const treeEdges = [];
+    let total = 0;
+    this.add("初始化", `从顶点 ${start} 开始`, "已选顶点集合 U 初始只含起点，候选边必须一端在 U、一端在 V-U。", "Prim 维护跨越割 (U, V-U) 的最小边。", graph, { activeNode: start, visited: [...selected], frontier: graph.nodes.filter((node) => !selected.has(node)), frontierLabel: "V - U", treeEdges, output: [...selected], note: "当前总权值 0" });
+    while (selected.size < graph.nodes.length) {
+      const candidates = graph.edges.filter((edge) => selected.has(edge.from) !== selected.has(edge.to)).sort((a, b) => a.weight - b.weight);
+      const edge = candidates[0];
+      if (!edge) {
+        this.add("中止", "图不连通", "当前割上没有候选边，无法生成覆盖全部顶点的生成树。", "非连通图只能得到最小生成森林。", graph, { visited: [...selected], treeEdges, output: [...selected] });
+        return;
+      }
+      const next = selected.has(edge.from) ? edge.to : edge.from;
+      this.add("选边", `选择跨割最小边 ${edge.from}-${edge.to}`, `候选边中权值 ${edge.weight} 最小，并且把新顶点 ${next} 接入生成树。`, "安全边：跨越当前割的最轻边。", graph, { activeNode: next, activeEdge: edge, visited: [...selected], frontier: graph.nodes.filter((node) => !selected.has(node)), frontierLabel: "V - U", treeEdges, output: [...selected], note: `候选最小权值 ${edge.weight}` });
+      selected.add(next);
+      treeEdges.push(edge);
+      total += edge.weight;
+      this.add("加入", `${next} 加入 U`, `边 ${edge.from}-${edge.to} 固定进入最小生成树，当前总权值为 ${total}。`, "每轮恰好增加一个顶点和一条树边。", graph, { activeNode: next, visited: [...selected], frontier: graph.nodes.filter((node) => !selected.has(node)), frontierLabel: "V - U", treeEdges, output: [...selected], note: `当前总权值 ${total}` });
+    }
+    this.add("完成", "Prim 最小生成树完成", `共选择 ${treeEdges.length} 条边，总权值 ${total}。`, "连通图的生成树恰有 |V|-1 条边。", graph, { visited: [...selected], treeEdges, output: [...selected], note: `MST 总权值 ${total}` });
+  }
+
+  kruskal(graph) {
+    const parent = Object.fromEntries(graph.nodes.map((node) => [node, node]));
+    const find = (node) => parent[node] === node ? node : (parent[node] = find(parent[node]));
+    const union = (a, b) => { parent[find(a)] = find(b); };
+    const sortedEdges = [...graph.edges].sort((a, b) => a.weight - b.weight || graphEdgeKey(a.from, a.to).localeCompare(graphEdgeKey(b.from, b.to)));
+    const treeEdges = [];
+    const rejectedEdges = [];
+    let total = 0;
+    this.add("排序", "所有边按权值升序排列", sortedEdges.map((edge) => `${edge.from}-${edge.to}(${edge.weight})`).join("，"), "Kruskal 从全局最轻边开始，使用并查集判断是否成环。", graph, { frontier: sortedEdges.map((edge) => `${edge.from}-${edge.to}:${edge.weight}`), frontierLabel: "有序边表", treeEdges, output: [] });
+    for (const edge of sortedEdges) {
+      const formsCycle = find(edge.from) === find(edge.to);
+      if (formsCycle) {
+        rejectedEdges.push(edge);
+        this.add("拒绝", `跳过 ${edge.from}-${edge.to}`, "两个端点已经属于同一连通分量，加入该边会形成环。", "并查集 find(u) == find(v) ⇒ 成环。", graph, { activeEdge: edge, treeEdges, rejectedEdges, frontier: sortedEdges.slice(sortedEdges.indexOf(edge) + 1).map((item) => `${item.from}-${item.to}:${item.weight}`), frontierLabel: "剩余边", output: treeEdges.map((item) => `${item.from}-${item.to}`), note: `当前总权值 ${total}` });
+        continue;
+      }
+      union(edge.from, edge.to);
+      treeEdges.push(edge);
+      total += edge.weight;
+      this.add("接受", `加入 ${edge.from}-${edge.to}`, `两个端点属于不同分量，合并分量并保留该边，当前总权值 ${total}。`, "每接受一条边，连通分量数量减一。", graph, { activeEdge: edge, treeEdges, rejectedEdges, frontier: sortedEdges.slice(sortedEdges.indexOf(edge) + 1).map((item) => `${item.from}-${item.to}:${item.weight}`), frontierLabel: "剩余边", output: treeEdges.map((item) => `${item.from}-${item.to}`), note: `当前总权值 ${total}` });
+      if (treeEdges.length === graph.nodes.length - 1) break;
+    }
+    this.add("完成", "Kruskal 最小生成树完成", `共选择 ${treeEdges.length} 条边，总权值 ${total}。`, "Kruskal 更适合边较少的稀疏图。", graph, { treeEdges, rejectedEdges, visited: graph.nodes, output: treeEdges.map((edge) => `${edge.from}-${edge.to}`), note: `MST 总权值 ${total}` });
+  }
+}
+
 const labs = {
   avl: new AvlLab(),
   rb: new RedBlackLab(),
@@ -3241,13 +4337,377 @@ const labs = {
   search: new SearchLab(),
   hash: new HashLab(),
   sort: new SortLab(),
+  traversal: new TraversalLab(),
+  huffman: new HuffmanLab(),
+  graph: new GraphLab(),
+  coBuildPipeline: new CoBuildPipelineLab(),
   coHardwareFlow: new CoHardwareFlowLab(),
+  coPerformance: new CoPerformanceLab(),
   coRadix: new CoRadixLab(),
   coComplement: new CoComplementLab(),
   coAlu: new CoAluLab(),
   coFloat: new CoFloatLab(),
   coFloatAdd: new CoFloatAddLab(),
 };
+
+const SORT_EXPERIMENTS = [
+  {
+    id: "sort-insertion",
+    method: "insertion",
+    category: "排序 · 插入类",
+    title: "直接插入排序",
+    short: "有序区、元素后移、稳定性",
+    intro: "逐个取出待插入元素，在左侧有序区中寻找位置，并把更大的元素依次后移。",
+    knowledgeText: "重点观察左侧有序区如何扩大，以及为什么只后移严格大于 key 的元素就能保持稳定。",
+    knowledgePoints: ["每趟开始前，a[0..i-1] 已经有序。", "序列越接近有序，比较和移动越少。"],
+    notes: ["稳定排序，空间复杂度 O(1)。", "最好情况 O(n)，平均和最坏情况 O(n²)。", "链表可以减少移动，但仍要顺序寻找插入位置。"],
+    defaultValues: [9, 4, 6, 2, 8],
+    profile: [["稳定性", "稳定"], ["时间", "最好 O(n)"], ["最坏", "O(n²)"], ["空间", "O(1)"]],
+    cases: [{ title: "基本插入", desc: "9,4,6,2,8", values: [9, 4, 6, 2, 8] }, { title: "接近有序", desc: "1,2,4,3,5", values: [1, 2, 4, 3, 5] }],
+  },
+  {
+    id: "sort-binary-insertion",
+    method: "binaryInsertion",
+    category: "排序 · 插入类",
+    title: "折半插入排序",
+    short: "折半定位、整体后移、稳定性",
+    intro: "在左侧有序区内用折半查找确定插入位置，再整体后移元素为 key 腾出空间。",
+    knowledgeText: "折半查找减少的是关键字比较次数，不会减少顺序表中元素的移动次数。",
+    knowledgePoints: ["插入点放在相等元素之后，排序保持稳定。", "比较约 O(nlogn)，总体时间仍是 O(n²)。"],
+    notes: ["稳定排序，空间复杂度 O(1)。", "折半只适用于可以随机访问的顺序表。", "考试常问：比较次数减少，但移动次数不变。"],
+    defaultValues: [9, 4, 6, 2, 8],
+    profile: [["稳定性", "稳定"], ["比较", "O(nlogn)"], ["总时间", "O(n²)"], ["空间", "O(1)"]],
+    cases: [{ title: "折半定位", desc: "9,4,6,2,8", values: [9, 4, 6, 2, 8] }, { title: "含重复值", desc: "5,3,5,2,5", values: [5, 3, 5, 2, 5] }],
+  },
+  {
+    id: "sort-shell",
+    method: "shell",
+    category: "排序 · 插入类",
+    title: "希尔排序",
+    short: "增量分组、跨距移动、gap 收缩",
+    intro: "按 gap 把序列分组，在每组内做插入排序，让元素先大步移动，最后用 gap=1 收尾。",
+    knowledgeText: "核心不是把数组切成连续小段，而是把下标相差 gap 的元素视为同一组。",
+    knowledgePoints: ["增量序列会影响时间复杂度。", "跨组移动可能改变相等元素次序，因此不稳定。"],
+    notes: ["不稳定，空间复杂度 O(1)。", "最后一趟 gap=1，本质上是直接插入排序。", "适合中等规模内部排序，复杂度依赖增量序列。"],
+    defaultValues: [49, 38, 65, 97, 76, 13, 27, 49],
+    profile: [["稳定性", "不稳定"], ["关键量", "gap"], ["时间", "依赖增量"], ["空间", "O(1)"]],
+    cases: [{ title: "标准增量", desc: "gap 依次折半", values: [49, 38, 65, 97, 76, 13, 27, 49] }, { title: "逆序序列", desc: "观察跨距移动", values: [9, 8, 7, 6, 5, 4, 3, 2] }],
+  },
+  {
+    id: "sort-bubble",
+    method: "bubble",
+    category: "排序 · 交换类",
+    title: "冒泡排序",
+    short: "相邻交换、有序区、提前结束",
+    intro: "反复比较相邻元素，每一趟把无序区最大值推到右端，并用交换标志判断能否提前结束。",
+    knowledgeText: "每一趟结束后，右侧至少有一个最终位置确定；若整趟没有交换，序列已经有序。",
+    knowledgePoints: ["只交换相邻逆序对，所以冒泡排序稳定。", "初始有序时启用标志可达到 O(n)。"],
+    notes: ["稳定排序，空间复杂度 O(1)。", "最好情况 O(n)，最坏情况 O(n²)。", "有序区从右向左扩展。"],
+    defaultValues: [5, 1, 4, 2, 8],
+    profile: [["稳定性", "稳定"], ["最好", "O(n)"], ["最坏", "O(n²)"], ["空间", "O(1)"]],
+    cases: [{ title: "普通序列", desc: "5,1,4,2,8", values: [5, 1, 4, 2, 8] }, { title: "提前结束", desc: "1,2,3,5,4", values: [1, 2, 3, 5, 4] }],
+  },
+  {
+    id: "sort-quick",
+    method: "quick",
+    category: "排序 · 交换类",
+    title: "快速排序",
+    short: "pivot、左右指针、递归分区",
+    intro: "围绕 pivot 完成一趟分区，使它左边不大于 pivot、右边不小于 pivot，再递归处理两个子区间。",
+    knowledgeText: "快速排序最重要的是看懂分区不变量，而不是死记交换顺序。当前演示使用末元素作为 pivot。",
+    knowledgePoints: ["分区完成后，pivot 的最终位置确定。", "划分极不均衡时会退化到 O(n²)。"],
+    notes: ["不稳定，平均时间 O(nlogn)。", "最坏时间 O(n²)，平均递归栈 O(logn)。", "初始序列和 pivot 选择共同决定划分质量。"],
+    defaultValues: [12, 5, 18, 7, 2, 16],
+    profile: [["稳定性", "不稳定"], ["平均", "O(nlogn)"], ["最坏", "O(n²)"], ["空间", "递归栈"]],
+    cases: [{ title: "标准分区", desc: "末元素作 pivot", values: [12, 5, 18, 7, 2, 16] }, { title: "退化风险", desc: "已经升序", values: [1, 2, 3, 4, 5, 6] }],
+  },
+  {
+    id: "sort-selection",
+    method: "selection",
+    category: "排序 · 选择类",
+    title: "简单选择排序",
+    short: "扫描最小值、每趟一次交换",
+    intro: "每一趟扫描整个无序区，找到最小元素并与无序区首元素交换。",
+    knowledgeText: "无论初始序列是否有序，比较次数基本固定；跨位置交换可能越过相等元素。",
+    knowledgePoints: ["每趟只确定一个最终位置。", "比较次数约为 n(n-1)/2。"],
+    notes: ["通常不稳定，空间复杂度 O(1)。", "最好、平均、最坏时间都是 O(n²)。", "交换次数少，但比较次数不会因初态变好。"],
+    defaultValues: [64, 25, 12, 22, 11],
+    profile: [["稳定性", "不稳定"], ["时间", "O(n²)"], ["交换", "最多 n-1"], ["空间", "O(1)"]],
+    cases: [{ title: "选择最小值", desc: "64,25,12,22,11", values: [64, 25, 12, 22, 11] }, { title: "含重复值", desc: "5,5,2,3,4", values: [5, 5, 2, 3, 4] }],
+  },
+  {
+    id: "sort-heap",
+    method: "heap",
+    category: "排序 · 选择类",
+    title: "堆排序",
+    short: "大根堆、下坠调整、堆顶交换",
+    intro: "先把数组按完全二叉树解释并建立大根堆，再不断把堆顶最大值交换到无序区末尾。",
+    knowledgeText: "需要同时观察数组下标和树结构：孩子下标是 2i+1、2i+2，调整只沿一条路径向下。",
+    knowledgePoints: ["建堆从最后一个非叶子结点开始。", "每取出一个堆顶，有效堆长度减一。"],
+    notes: ["不稳定，时间复杂度 O(nlogn)。", "辅助空间 O(1)，适合最坏复杂度要求严格的场景。", "建堆是 O(n)，不是 O(nlogn)。"],
+    defaultValues: [4, 10, 3, 5, 1, 8],
+    profile: [["稳定性", "不稳定"], ["建堆", "O(n)"], ["排序", "O(nlogn)"], ["空间", "O(1)"]],
+    cases: [{ title: "建立大根堆", desc: "4,10,3,5,1,8", values: [4, 10, 3, 5, 1, 8] }, { title: "多层下坠", desc: "2,9,7,6,5,8,4", values: [2, 9, 7, 6, 5, 8, 4] }],
+  },
+  {
+    id: "sort-merge",
+    method: "merge",
+    category: "排序 · 归并类",
+    title: "二路归并排序",
+    short: "递归分解、双指针、辅助数组",
+    intro: "先递归把区间分解到单元素，再用双指针把相邻有序子表合并成更长的有序区间。",
+    knowledgeText: "归并阶段始终比较两个有序子表的表头，相等时先取左表元素即可保持稳定。",
+    knowledgePoints: ["每一层归并的总工作量都是 O(n)。", "代价是需要 O(n) 辅助空间。"],
+    notes: ["稳定排序，时间复杂度始终 O(nlogn)。", "内部排序需要 O(n) 辅助空间。", "顺序访问特性使它适合链表和外部排序。"],
+    defaultValues: [38, 27, 43, 3, 9, 82, 10],
+    profile: [["稳定性", "稳定"], ["时间", "O(nlogn)"], ["归并", "双指针"], ["空间", "O(n)"]],
+    cases: [{ title: "奇数长度", desc: "38,27,43,3,9,82,10", values: [38, 27, 43, 3, 9, 82, 10] }, { title: "含重复值", desc: "5,2,5,1,3,5", values: [5, 2, 5, 1, 3, 5] }],
+  },
+  {
+    id: "sort-radix",
+    method: "radix",
+    category: "排序 · 分配类",
+    title: "基数排序",
+    short: "按位分配、稳定收集、LSD",
+    intro: "按个位、十位、百位依次把记录分配到 0 至 9 号桶，再按桶号稳定收集。",
+    knowledgeText: "基数排序不比较两个关键字的大小，而是逐位分配；低位优先要求每一趟都保持稳定。",
+    knowledgePoints: ["桶号 = floor(key / exp) mod 10。", "当前实验只接受非负十进制整数。"],
+    notes: ["稳定排序，适用于可拆分的定长关键字。", "时间约 O(d(n+r))，r 为基数。", "需要桶和输出序列，空间约 O(n+r)。"],
+    defaultValues: [170, 45, 75, 90, 802, 24, 2, 66],
+    profile: [["稳定性", "稳定"], ["方式", "LSD"], ["时间", "O(d(n+r))"], ["桶数", "10"]],
+    cases: [{ title: "三位整数", desc: "个位到百位", values: [170, 45, 75, 90, 802, 24, 2, 66] }, { title: "含前导零", desc: "按缺失高位为 0", values: [9, 80, 7, 106, 25, 3] }],
+  },
+  {
+    id: "sort-external",
+    method: "external",
+    category: "排序 · 外部排序",
+    title: "外部排序",
+    short: "初始归并段、多路归并、I/O 趟数",
+    intro: "模拟内存一次只能容纳少量记录：先生成初始归并段，再通过多趟归并得到最终有序文件。",
+    knowledgeText: "外部排序的主要代价是磁盘 I/O。减少初始归并段数量、提高归并路数可以减少归并趟数。",
+    knowledgePoints: ["归并趟数约为 ceil(log_k r)。", "败者树用于降低多路归并时选择最小段头的代价。"],
+    notes: ["重点观察归并段、输入缓冲区和输出缓冲区。", "多路归并可减少趟数，但需要更多缓冲区。", "置换选择可生成更长的初始归并段。"],
+    defaultValues: CONFIG.sortExternalExample,
+    profile: [["核心代价", "磁盘 I/O"], ["初始段", "r"], ["归并路数", "k"], ["趟数", "ceil(log_k r)"]],
+    cases: [{ title: "二路归并", desc: "12 条记录，多趟归并", values: CONFIG.sortExternalExample }, { title: "六条记录", desc: "观察两组初始段", values: [42, 7, 31, 18, 55, 2] }],
+  },
+];
+
+function createSortModule(config) {
+  return {
+    id: config.id,
+    sortMethod: config.method,
+    category: config.category,
+    title: config.title,
+    short: config.short,
+    intro: config.intro,
+    knowledgeTitle: `${config.title}的课堂观察点`,
+    knowledgeText: config.knowledgeText,
+    knowledgePoints: config.knowledgePoints,
+    lab: labs.sort,
+    controls: () => renderSortModuleControls(config),
+    initialSteps: () => labs.sort.run(config.defaultValues, config.method),
+    notes: config.notes,
+    legendItems: [
+      { className: "active", label: "当前比较 / 访问" },
+      { className: "path", label: "当前范围 / 分组" },
+      { className: "good", label: "已确定区域" },
+      { className: "rotate", label: "移动 / 写回" },
+    ],
+    cases: config.cases.map((item) => ({
+      title: item.title,
+      desc: item.desc,
+      run: () => labs.sort.run(item.values, config.method),
+    })),
+  };
+}
+
+const TRAVERSAL_EXPERIMENTS = [
+  {
+    id: "tree-preorder",
+    method: "preorder",
+    title: "二叉树前序遍历",
+    short: "根左右、显式栈、访问时机",
+    intro: "把递归调用显式展开为栈，观察为什么访问根后要先压右孩子、再压左孩子。",
+    knowledgeText: "前序遍历在第一次到达节点时访问，顺序是根、左、右；显式栈中必须让左子树先弹出。",
+    knowledgePoints: ["访问发生在展开左右子树之前。", "非递归写法先压右、再压左。"],
+    notes: ["前序顺序：Root → Left → Right。", "时间 O(n)，显式栈最坏 O(h)。", "常用于复制树、输出目录结构和前缀表达式。"],
+    phaseRules: [["准备", /根节点入栈/], ["访问", /^访问 /], ["展开孩子", /^展开 /], ["完成", /遍历完成/]],
+  },
+  {
+    id: "tree-inorder",
+    method: "inorder",
+    title: "二叉树中序遍历",
+    short: "左根右、沿左链入栈、弹栈访问",
+    intro: "沿左链压栈到空，再弹出并访问根，随后进入右子树，完整展示递归返回位置。",
+    knowledgeText: "栈保存左子树尚未完成的祖先。左边走不动时弹栈，才说明当前根可以访问。",
+    knowledgePoints: ["访问发生在左子树返回之后。", "二叉搜索树中序结果按关键字递增。"],
+    notes: ["中序顺序：Left → Root → Right。", "非递归核心是“沿左链入栈”。", "时间 O(n)，空间 O(h)。"],
+    phaseRules: [["准备", /寻找最左路径/], ["沿左链", /入栈并继续向左/], ["访问", /弹栈并访问/], ["右子树", /进入 .*右子树/], ["完成", /遍历完成/]],
+  },
+  {
+    id: "tree-postorder",
+    method: "postorder",
+    title: "二叉树后序遍历",
+    short: "左右根、返回标志、离开时访问",
+    intro: "用带 expanded 标志的栈帧区分首次进入与左右子树返回，观察节点为何最后访问。",
+    knowledgeText: "后序遍历必须确认左右子树都已完成。显式栈中的返回帧对应递归调用返回点。",
+    knowledgePoints: ["访问发生在离开节点时。", "适合删除树和自底向上计算子树属性。"],
+    notes: ["后序顺序：Left → Right → Root。", "一个节点可用“进入/返回”两个栈帧表达。", "时间 O(n)，空间 O(h)。"],
+    phaseRules: [["准备", /未展开状态入栈/], ["展开", /^展开 /], ["访问", /左右子树完成/], ["完成", /遍历完成/]],
+  },
+  {
+    id: "tree-level-order",
+    method: "level",
+    title: "二叉树层序遍历",
+    short: "队列、逐层扩展、树上 BFS",
+    intro: "用队列从根节点开始逐层访问，观察孩子进入队尾和同层访问顺序。",
+    knowledgeText: "层序遍历本质是二叉树上的 BFS。入队时标记，队首始终是下一次访问节点。",
+    knowledgePoints: ["左孩子先入队，右孩子后入队。", "空间复杂度取决于树的最大宽度。"],
+    notes: ["层序使用 FIFO 队列。", "时间 O(n)，空间 O(width)。", "常用于求层数、宽度和完全二叉树性质。"],
+    phaseRules: [["准备", /根节点入队/], ["访问", /出队并访问/], ["孩子入队", /孩子加入队尾/], ["完成", /遍历完成/]],
+  },
+];
+
+const DEFAULT_TREE_TOKENS = ["A", "B", "C", "D", "E", "F", "G"];
+
+function createTraversalModule(config) {
+  return {
+    id: config.id,
+    compactWorkbench: true,
+    phaseRules: config.phaseRules,
+    category: "树与二叉树 · 遍历",
+    title: config.title,
+    short: config.short,
+    intro: config.intro,
+    knowledgeTitle: `${config.title}的访问时机`,
+    knowledgeText: config.knowledgeText,
+    knowledgePoints: config.knowledgePoints,
+    lab: labs.traversal,
+    controls: () => renderTraversalControls(config),
+    initialSteps: () => labs.traversal.run(DEFAULT_TREE_TOKENS, config.method),
+    notes: config.notes,
+    legendItems: [
+      { className: "active", label: "当前节点" },
+      { className: "path", label: "栈 / 队列前沿" },
+      { className: "good", label: "已经访问" },
+    ],
+    cases: [
+      { title: "完全二叉树", desc: "A,B,C,D,E,F,G", run: () => labs.traversal.run(DEFAULT_TREE_TOKENS, config.method) },
+      { title: "非完全结构", desc: "A,B,C,#,D,E,#", run: () => labs.traversal.run(["A", "B", "C", "#", "D", "E", "#"], config.method) },
+    ],
+  };
+}
+
+const DEFAULT_UNWEIGHTED_GRAPH = "A-B,A-C,B-D,B-E,C-F,E-F";
+const DEFAULT_WEIGHTED_GRAPH = "A-B:6,A-C:1,B-C:5,B-D:3,C-D:5,C-E:6,D-E:2,D-F:4,E-F:6";
+
+const GRAPH_EXPERIMENTS = [
+  {
+    id: "graph-dfs",
+    method: "dfs",
+    title: "图的深度优先遍历",
+    short: "栈、回退、连通分量",
+    intro: "从指定起点沿一条路径尽量向深处访问，走不动时通过栈回退。",
+    knowledgeText: "DFS 的核心是 LIFO 前沿。邻接点次序会影响访问序列，但不会改变“每个可达顶点只访问一次”。",
+    knowledgePoints: ["首次发现时标记，避免重复入栈。", "非连通图需要从未访问顶点重新启动。"],
+    notes: ["DFS 使用递归栈或显式栈。", "邻接表时间 O(V+E)。", "常用于连通性、拓扑思路、路径搜索。"],
+    weighted: false,
+    phaseRules: [["准备", /入栈/], ["访问", /弹栈并访问/], ["展开", /未访问邻接点/], ["完成", /遍历完成/]],
+  },
+  {
+    id: "graph-bfs",
+    method: "bfs",
+    title: "图的广度优先遍历",
+    short: "队列、分层、无权最短路",
+    intro: "从指定起点逐层扩展邻接点，观察队首出队、首次发现和下一层前沿。",
+    knowledgeText: "BFS 的核心是 FIFO 前沿。无权图中，一个顶点第一次被发现时的层数就是最短边数距离。",
+    knowledgePoints: ["入队时立即标记，防止同层重复入队。", "队列中始终保存当前层与下一层前沿。"],
+    notes: ["BFS 使用队列。", "邻接表时间 O(V+E)。", "适用于无权最短路径和层次遍历。"],
+    weighted: false,
+    phaseRules: [["准备", /入队/], ["访问", /出队/], ["扩展", /下一层邻接点/], ["完成", /遍历完成/]],
+  },
+  {
+    id: "graph-dijkstra",
+    method: "dijkstra",
+    title: "Dijkstra 单源最短路径",
+    short: "选点、松弛、dist 与 prev",
+    intro: "每轮确定一个当前距离最小的未确定顶点，再用它松弛所有邻接边。",
+    knowledgeText: "Dijkstra 的贪心成立依赖非负边权。已加入集合 S 的顶点最短距离不会再改变。",
+    knowledgePoints: ["选最小 dist 顶点加入 S。", "用 dist[u]+w(u,v) 松弛邻接点。"],
+    notes: ["只适用于非负权图。", "朴素实现 O(V²)，堆优化 O((V+E)logV)。", "prev 数组用于还原具体最短路径。"],
+    weighted: true,
+    phaseRules: [["初始化", /距离设为 0/], ["确定顶点", /确定距离最小/], ["松弛边", /检查边/], ["完成", /计算完成/]],
+  },
+  {
+    id: "graph-floyd",
+    method: "floyd",
+    title: "Floyd 多源最短路径",
+    short: "距离矩阵、中间点、动态规划",
+    intro: "逐轮允许一个新中间点，观察距离矩阵中哪些单元格因为绕行而变短。",
+    knowledgeText: "Floyd 把 i 到 j 的路径拆成 i 到 k 与 k 到 j。第 k 轮结束后，只允许前 k 个顶点作为中间点。",
+    knowledgePoints: ["状态转移 D[i][j]=min(D[i][j],D[i][k]+D[k][j])。", "可处理负权边，但不能存在负环。"],
+    notes: ["时间 O(V³)，空间 O(V²)。", "适合顶点较少、需要所有点对距离的图。", "对角线出现负数说明存在负环。"],
+    weighted: true,
+    noStart: true,
+    phaseRules: [["初始化", /初始距离矩阵/], ["中间点", /允许经过中间点/], ["更新矩阵", /^更新 /], ["完成", /最短距离完成/]],
+  },
+  {
+    id: "graph-prim",
+    method: "prim",
+    title: "Prim 最小生成树",
+    short: "顶点集合、跨割候选边、安全边",
+    intro: "从一个起点扩展已选顶点集合，每轮选择跨越当前割的最轻边。",
+    knowledgeText: "Prim 关注“已选顶点到未选顶点”的候选边。选中的最轻跨割边一定是安全边。",
+    knowledgePoints: ["每轮增加一个新顶点。", "连通图最终选择 V-1 条边。"],
+    notes: ["Prim 适合稠密图。", "起点不同可能得到不同形状但同权的 MST。", "非连通图只能得到生成森林。"],
+    weighted: true,
+    phaseRules: [["初始化", /从顶点 .*开始/], ["选择边", /跨割最小边/], ["加入顶点", /加入 U/], ["完成", /最小生成树完成/]],
+  },
+  {
+    id: "graph-kruskal",
+    method: "kruskal",
+    title: "Kruskal 最小生成树",
+    short: "边排序、并查集、成环判定",
+    intro: "把所有边按权值升序检查，使用并查集判断端点是否属于同一分量。",
+    knowledgeText: "Kruskal 关注全局最轻边。若两个端点已经连通，加入该边会成环，必须跳过。",
+    knowledgePoints: ["接受边时合并两个连通分量。", "接受 V-1 条边后结束。"],
+    notes: ["Kruskal 适合稀疏图。", "边排序通常占 O(ElogE)。", "并查集负责快速判环。"],
+    weighted: true,
+    noStart: true,
+    phaseRules: [["边排序", /按权值升序/], ["接受", /^加入 /], ["拒绝", /^跳过 /], ["完成", /最小生成树完成/]],
+  },
+];
+
+function createGraphModule(config) {
+  const defaultInput = config.weighted ? DEFAULT_WEIGHTED_GRAPH : DEFAULT_UNWEIGHTED_GRAPH;
+  return {
+    id: config.id,
+    compactWorkbench: true,
+    phaseRules: config.phaseRules,
+    category: config.method === "dfs" || config.method === "bfs" ? "图 · 遍历" : config.method === "dijkstra" || config.method === "floyd" ? "图 · 最短路径" : "图 · 最小生成树",
+    title: config.title,
+    short: config.short,
+    intro: config.intro,
+    knowledgeTitle: `${config.title}的核心不变量`,
+    knowledgeText: config.knowledgeText,
+    knowledgePoints: config.knowledgePoints,
+    lab: labs.graph,
+    controls: () => renderGraphControls(config),
+    initialSteps: () => labs.graph.run(parseGraphInput(defaultInput, config.weighted), config.method, "A"),
+    notes: config.notes,
+    legendItems: [
+      { className: "active", label: "当前顶点 / 边" },
+      { className: "path", label: "前沿 / 候选" },
+      { className: "good", label: "已确定" },
+      { className: "bad", label: "拒绝 / 不更新" },
+    ],
+    cases: [
+      { title: "标准课堂图", desc: config.weighted ? "6 顶点 9 条带权边" : "6 顶点无权图", run: () => labs.graph.run(parseGraphInput(defaultInput, config.weighted), config.method, "A") },
+      { title: "小型图", desc: config.weighted ? "A-B:2,A-C:4,B-C:1,B-D:5,C-D:3" : "A-B,A-C,B-D,C-D", run: () => labs.graph.run(parseGraphInput(config.weighted ? "A-B:2,A-C:4,B-C:1,B-D:5,C-D:3" : "A-B,A-C,B-D,C-D", config.weighted), config.method, "A") },
+    ],
+  };
+}
 
 const MODULES = [
   {
@@ -3273,6 +4733,7 @@ const MODULES = [
       { title: "删除触发 RL", desc: "10,5,30,20 后删 5", run: () => labs.avl.sequence("删除触发 RL", [10,5,30,20].map((value) => ({ type: "insert", value })).concat({ type: "delete", value: 5 })) },
     ],
   },
+  ...TRAVERSAL_EXPERIMENTS.map(createTraversalModule),
   {
     id: "threaded-tree",
     category: "树结构查找",
@@ -3286,6 +4747,31 @@ const MODULES = [
       { title: "满二叉树线索化", desc: "A,B,C,D,E,F,G", run: () => { labs.threaded.build(["A","B","C","D","E","F","G"]); return labs.threaded.thread(); } },
       { title: "含空节点线索化", desc: "A,B,C,#,D,E,#", run: () => { labs.threaded.build(["A","B","C","#","D","E","#"]); return labs.threaded.thread(); } },
       { title: "无栈中序遍历", desc: "展示按线索找后继", run: () => { labs.threaded.build(["A","B","C","D","E","F","G"]); labs.threaded.thread(); return labs.threaded.traverse(); } },
+    ],
+  },
+  {
+    id: "huffman-tree",
+    compactWorkbench: true,
+    phaseRules: [["准备", /优先队列/], ["选择最小", /^选出 /], ["合并", /生成父节点/], ["编码", /生成前缀编码/]],
+    category: "树与二叉树 · 哈夫曼编码",
+    title: "哈夫曼树与编码",
+    short: "最小权合并、前缀编码、WPL",
+    intro: "输入字符及频率，每轮选择两棵最小权树合并，最后从根到叶生成前缀编码并计算带权路径长度。",
+    knowledgeTitle: "为什么最小权值要放在最深处",
+    knowledgeText: "哈夫曼算法每轮合并两个最小权值，使频率低的字符获得更长编码、频率高的字符获得更短编码，从而最小化 WPL。",
+    knowledgePoints: ["每轮选择当前森林中权值最小的两棵树。", "左边记 0、右边记 1，得到无前缀编码。"],
+    lab: labs.huffman,
+    controls: renderHuffmanControls,
+    initialSteps: () => labs.huffman.run([{ label: "A", weight: 5 }, { label: "B", weight: 9 }, { label: "C", weight: 12 }, { label: "D", weight: 13 }, { label: "E", weight: 16 }, { label: "F", weight: 45 }]),
+    notes: ["WPL = Σ(叶子权值 × 根到叶路径长度)。", "哈夫曼树不唯一，但最小 WPL 相同。", "哈夫曼编码是前缀编码，译码时不会产生歧义。"],
+    legendItems: [
+      { className: "active", label: "本轮选中" },
+      { className: "good", label: "已形成子树" },
+      { className: "path", label: "编码路径" },
+    ],
+    cases: [
+      { title: "经典六字符", desc: "5,9,12,13,16,45", run: () => labs.huffman.run([{ label: "A", weight: 5 }, { label: "B", weight: 9 }, { label: "C", weight: 12 }, { label: "D", weight: 13 }, { label: "E", weight: 16 }, { label: "F", weight: 45 }]) },
+      { title: "四个权值", desc: "7,5,2,4", run: () => labs.huffman.run([{ label: "A", weight: 7 }, { label: "B", weight: 5 }, { label: "C", weight: 2 }, { label: "D", weight: 4 }]) },
     ],
   },
   {
@@ -3364,28 +4850,36 @@ const MODULES = [
       { title: "性能分析对比", desc: "α、ASL、冲突次数", run: () => labs.hash.run([18,29,40,51,8,19], 51, "performance", 11) },
     ],
   },
+  ...SORT_EXPERIMENTS.map(createSortModule),
+  ...GRAPH_EXPERIMENTS.map(createGraphModule),
   {
-    id: "sorting",
-    category: "排序大类",
-    title: "排序算法总览",
-    short: "九类教材排序算法，逐趟看考点",
-    intro: "输入一组数字并选择算法，覆盖插入类、交换类、选择类、归并类、分配类常见考点，观察每一趟形成的不变量。",
-    lab: labs.sort,
-    controls: renderSortControls,
-    notes: ["插入类：直接插入、折半插入、希尔；折半只减少比较，不减少移动。", "交换类：冒泡稳定，快速平均快但最坏 O(n^2) 且不稳定。", "选择类：简单选择比较次数固定，堆排序最坏仍 O(nlogn)。", "归并稳定但需 O(n) 辅助空间；基数排序按位稳定分配收集。", "外部排序重点是初始归并段、多路归并、败者树和 I/O 趟数。"],
-    cases: [
-      { title: "排序考点总览", desc: "分类、稳定性、复杂度", run: () => labs.sort.run([9,4,6,2,8], "overview") },
-      { title: "直接插入排序", desc: "稳定，左侧有序区", run: () => labs.sort.run([9,4,6,2,8], "insertion") },
-      { title: "折半插入排序", desc: "比较少，移动不少", run: () => labs.sort.run([9,4,6,2,8], "binaryInsertion") },
-      { title: "希尔排序", desc: "gap 分组，不稳定", run: () => labs.sort.run([49,38,65,97,76,13,27,49], "shell") },
-      { title: "冒泡排序", desc: "相邻交换，可提前结束", run: () => labs.sort.run([5,1,4,2,8], "bubble") },
-      { title: "快速排序分区", desc: "pivot 一趟定位", run: () => labs.sort.run([12,5,18,7,2,16], "quick") },
-      { title: "简单选择排序", desc: "每趟选最小值", run: () => labs.sort.run([64,25,12,22,11], "selection") },
-      { title: "堆排序", desc: "建大根堆，选择最大", run: () => labs.sort.run([4,10,3,5,1,8], "heap") },
-      { title: "二路归并排序", desc: "稳定，O(n) 辅助空间", run: () => labs.sort.run([38,27,43,3,9,82,10], "merge") },
-      { title: "基数排序", desc: "个位/十位分配收集", run: () => labs.sort.run([170,45,75,90,802,24,2,66], "radix") },
-      { title: "外部排序考点", desc: "12 条记录，多趟归并", run: () => labs.sort.run(CONFIG.sortExternalExample, "external") },
+    id: "co-build-pipeline",
+    domain: "co",
+    category: "计算机系统概述",
+    title: "源程序到可执行文件",
+    short: "四步生成可执行文件，再单独验证运行",
+    intro: "沿教材主线观察四次转换：预处理、编译、汇编、链接。每一步只比较输入和输出，再单独看可执行文件如何被装载运行。",
+    knowledgeTitle: "先记四步，再看运行",
+    knowledgeText: "hello.c 经过四个工具才得到可执行文件 hello；运行是后续验证，不属于这四个生成步骤。",
+    knowledgePoints: [
+      "预处理和编译的产物仍是文本；汇编后才出现机器码。",
+      "hello.o 仍缺少外部符号地址，必须经过链接才能形成可执行文件。",
+      "可执行文件位于磁盘，经过装载和运行后才成为内存中的进程。",
     ],
+    lab: labs.coBuildPipeline,
+    controls: renderCoBuildPipelineControls,
+    legendItems: [],
+    manualOnly: true,
+    phaseMarkers: ["1", "2", "3", "4", ""],
+    phaseRules: [["预处理", /^第 1 步/], ["编译", /^第 2 步/], ["汇编", /^第 3 步/], ["链接", /^第 4 步/], ["运行", /^运行验证/]],
+    initialSteps: () => labs.coBuildPipeline.run(),
+    notes: [
+      "实验采用 GCC/Linux 教学路径；在 macOS 上阶段相同，但最终二进制格式通常是 Mach-O 而不是 ELF。",
+      "gcc -E 只展开预处理指令，gcc -S 生成汇编文本，gcc -c 生成目标文件。",
+      "链接命令使用 gcc 驱动而不是直接调用 ld，因为还需要自动加入启动代码和 C 标准库。",
+      "程序入口通常是 _start；运行库完成初始化后才调用 main。",
+    ],
+    cases: [],
   },
   {
     id: "co-hardware-flow",
@@ -3404,27 +4898,54 @@ const MODULES = [
     lab: labs.coHardwareFlow,
     controls: renderCoHardwareFlowControls,
     notes: ["主存表上半部分是指令字，下半部分是数据字；PC 指向下一条要取的指令。", "指令字左侧 OP 是操作码，右侧 AD 是主存地址，不是数据值。", "取指阶段主要看 PC、MAR、MDR、IR；译码阶段看 IR 的操作码进入 CU。", "执行阶段根据指令不同，可能读操作数、驱动 ALU、写 ACC 或写回主存。"],
-    cases: [
-      { title: "单条 LOAD 细讲", desc: "PC -> MAR -> MDR -> IR -> ACC", run: () => labs.coHardwareFlow.run("load-detail") },
-      { title: "完整程序逐拍", desc: "逐拍执行 y=a*b+c", run: () => labs.coHardwareFlow.run("program") },
+    cases: [],
+  },
+  {
+    id: "co-performance",
+    domain: "co",
+    category: "计算机系统概述",
+    title: "计算机性能指标",
+    short: "吞吐量、响应时间、主频、CPI、IPS、CPU 时间",
+    intro: "用一个固定请求队列和一个固定程序，依次讲清系统层的吞吐量与响应时间，以及 CPU 层的主频、时钟周期、CPI、IPS、CPU 执行时间、MIPS 和 FLOPS。",
+    knowledgeTitle: "先分清系统口径和 CPU 口径",
+    knowledgeText: "吞吐量和响应时间描述系统处理请求的表现；主频、CPI 和指令数共同决定一个程序的 CPU 执行时间。",
+    knowledgePoints: [
+      "吞吐量看单位时间完成多少请求；响应时间看一个请求从到达到完成等了多久。",
+      "时钟周期 T 是主频 f 的倒数；平均 CPI 表示每条指令平均占用多少拍。",
+      "IPS、MIPS、FLOPS 都是吞吐口径，不能脱离具体任务直接当作通用性能结论。",
     ],
+    lab: labs.coPerformance,
+    controls: renderCoPerformanceControls,
+    legendItems: [],
+    phaseMarkers: ["1", "2", "3", "4", "5"],
+    phaseRules: [["系统", /^吞吐量/], ["时钟", /^主频/], ["CPI", /^平均每条/], ["时间", /^程序总共/], ["单位", /^IPS/]],
+    initialSteps: () => labs.coPerformance.run(CO_PERFORMANCE_CASES[0]),
+    notes: [
+      "主频高表示每秒时钟周期更多，但程序快不快还取决于 CPI 和指令数。",
+      "平均 CPI 是程序或机器的平均口径，不等于每条指令都恰好用同样的周期数。",
+      "MIPS 不适合直接比较不同指令集机器；FLOPS 只描述浮点运算吞吐。",
+    ],
+    cases: [],
   },
   {
     id: "co-radix",
     domain: "co",
     category: "数据表示与运算",
-    title: "二进制转换与机器数编码",
-    short: "二进制、八进制、十六进制",
-    intro: "输入十进制整数或小数，先以二进制为主线，再转换为八进制和十六进制；整数输入继续比较机器数编码规则。",
+    title: "二进制转换",
+    short: "整数除 2 取余，小数乘 2 取整",
+    intro: "输入十进制整数或小数，分别演示整数除 2 取余、小数乘 2 取整，再从二进制分组得到八进制和十六进制。",
+    knowledgeTitle: "两种算法，一条主线",
+    knowledgeText: "先算出二进制，再按位分组得到八进制和十六进制，不需要重新做十进制除法。",
+    knowledgePoints: ["整数：余数倒序；小数：取整数位正序。", "八进制每 3 位、十六进制每 4 位，从二进制分组。"],
     lab: labs.coRadix,
     controls: renderCoRadixControls,
-    notes: ["考研进制转换重点是 2、8、16，核心仍然是二进制。", "整数部分除基取余，小数部分乘基取整。", "八进制和十六进制都可以由二进制分组快速得到。", "机器数编码是另一个问题：原码、反码和补码只在整数输入时展开。"],
+    legendItems: [],
+    notes: ["考研进制转换重点是 2、8、16，核心仍然是二进制。", "整数部分：除 2 取余，余数倒序；小数部分：乘 2 取整，余下小数继续计算。", "八进制每 3 位二进制一组，十六进制每 4 位一组。"],
     cases: [
-      { title: "小数 10.625", desc: "二进制小数有限", run: () => labs.coRadix.run(10.625, 8) },
-      { title: "小数 0.1", desc: "观察循环截断", run: () => labs.coRadix.run(0.1, 8) },
-      { title: "8 位 -13", desc: "观察负数三种机器数", run: () => labs.coRadix.run(-13, 8) },
-      { title: "4 位边界", desc: "-8 只能由补码表示", run: () => labs.coRadix.run(-8, 4) },
-      { title: "16 位正数", desc: "同一位串的解释差异", run: () => labs.coRadix.run(1234, 16) },
+      { title: "小数 10.625", desc: "二进制小数有限", run: () => labs.coRadix.run(10.625) },
+      { title: "小数 0.1", desc: "观察循环截断", run: () => labs.coRadix.run(0.1) },
+      { title: "整数 42", desc: "除 2 取余", run: () => labs.coRadix.run(42) },
+      { title: "整数 173", desc: "二进制分组", run: () => labs.coRadix.run(173) },
     ],
   },
   {
@@ -3436,6 +4957,7 @@ const MODULES = [
     intro: "把有符号加减统一成补码加法器过程，逐位观察进位如何传播，并区分无符号进位和有符号溢出。",
     lab: labs.coComplement,
     controls: renderCoComplementControls,
+    legendItems: [],
     notes: ["减法可以改写为甲加上乙的相反数，硬件仍然走加法器。", "进位标志反映最高位进位，溢出标志反映补码有符号结果是否越界。", "同号相加得到异号，是判断有符号溢出的核心口诀。"],
     cases: [
       { title: "8 位溢出", desc: "100 + 40 触发溢出", run: () => labs.coComplement.run(100, 40, 8, "add") },
@@ -3452,6 +4974,7 @@ const MODULES = [
     intro: "输入两个操作数、位宽和运算方式，观察控制字如何选择逻辑路径或加法器路径，以及乙取反和最低位进位如何实现减法。",
     lab: labs.coAlu,
     controls: renderCoAluControls,
+    legendItems: [],
     notes: ["算术逻辑单元不需要给减法单独做一套硬件，减法可通过乙取反和最低位进位为 1 实现。", "逻辑运算逐位独立，算术运算需要进位链。", "标志位来自最终位串和加法器进位，而不是来自十进制表达式。"],
     cases: [
       { title: "减法控制", desc: "27 - 14", run: () => labs.coAlu.run(27, 14, 8, "SUB") },
@@ -3463,11 +4986,15 @@ const MODULES = [
     id: "co-float",
     domain: "co",
     category: "数据表示与运算",
-    title: "单精度浮点编码器",
-    short: "符号位、阶码、尾数、偏置值",
-    intro: "支持十进制编码为 32 位单精度浮点，也支持 8 位十六进制反解字段，帮助学生把浮点数拆成符号、阶码和尾数。",
+    title: "IEEE 754 单精度表示",
+    short: "binary32、符号位、阶码、尾数",
+    intro: "把十进制数编码为 IEEE 754 binary32，或从 8 位十六进制编码反解 1 位符号、8 位阶码和 23 位尾数。",
+    knowledgeTitle: "binary32：1 + 8 + 23",
+    knowledgeText: "先拆字段，再判断阶码分类，最后还原真实阶码与有效尾数。",
+    knowledgePoints: ["S 决定符号，E 保存偏置阶码，F 保存尾数小数部分。", "E 全 0 或全 1 时先分类，不能直接套规格化公式。"],
     lab: labs.coFloat,
     controls: renderCoFloatControls,
+    legendItems: [],
     notes: ["单精度由 1 位符号位、8 位阶码、23 位尾数字段组成。", "规格化数的真实阶码等于存储阶码减去 127。", "阶码全 0 或全 1 是边界分类，需要先分类再套公式。"],
     cases: [
       { title: "编码 3.1415926", desc: "十进制到单精度", run: () => labs.coFloat.runEncode(3.1415926) },
@@ -3484,6 +5011,7 @@ const MODULES = [
     intro: "第一版演示有限规格化单精度数的主路径：先拆字段，再对阶，随后做尾数加减、规格化和最终舍入。",
     lab: labs.coFloatAdd,
     controls: renderCoFloatAddControls,
+    legendItems: [],
     notes: ["浮点加减先对阶，小阶尾数右移到大阶。", "对阶右移可能丢失低位，这是舍入误差的重要来源。", "尾数运算后必须规格化，最后再写回固定 32 位格式。"],
     cases: [
       { title: "1.5 + 0.25", desc: "同号加法主路径", run: () => labs.coFloatAdd.run(1.5, 0.25, "add") },
@@ -3638,39 +5166,107 @@ function renderHashControls() {
   });
 }
 
-function renderSortControls() {
+function renderTraversalControls(config) {
   els.controlArea.innerHTML = `
     <section class="block">
-      <h3>人工排序</h3>
-      <p>建议输入 5 到 12 个非负整数。外部排序建议多给一点数据，才能看出初始归并段和多趟归并。</p>
-      <input id="sortArray" class="wide-input" value="9,4,6,2,8">
-      <div class="select-row"><select id="sortMethod">
-        <option value="overview">考点总览</option>
-        <option value="insertion">直接插入排序</option>
-        <option value="binaryInsertion">折半插入排序</option>
-        <option value="shell">希尔排序</option>
-        <option value="bubble">冒泡排序</option>
-        <option value="quick">快速排序</option>
-        <option value="selection">简单选择排序</option>
-        <option value="heap">堆排序</option>
-        <option value="merge">二路归并排序</option>
-        <option value="radix">基数排序</option>
-        <option value="external">外部排序考点</option>
-      </select></div>
-      <div class="button-row"><button id="sortRun" class="primary-btn">开始排序</button></div>
+      <h3>${escapeHtml(config.title)}</h3>
+      <p>按层序输入节点，使用 # 表示空位置。节点标签请保持唯一。</p>
+      <label class="sort-input-label" for="treeTraversalInput">层序节点</label>
+      <input id="treeTraversalInput" class="wide-input" value="A,B,C,D,E,F,G" aria-describedby="treeTraversalHint">
+      <small id="treeTraversalHint" class="sort-input-hint">示例：A,B,C,#,D,E,#</small>
+      <div class="button-row"><button id="treeTraversalRun" class="primary-btn">重建树并演示</button></div>
     </section>`;
-  document.querySelector("#sortMethod").addEventListener("change", (event) => {
-    if (event.target.value === "external") {
-      document.querySelector("#sortArray").value = CONFIG.sortExternalExample.join(",");
-    }
+  document.querySelector("#treeTraversalRun").addEventListener("click", () => {
+    try {
+      const tokens = parseTokenList(document.querySelector("#treeTraversalInput").value, 31);
+      useLabSteps(labs.traversal.run(tokens, config.method));
+    } catch (error) { showToast(error.message); }
   });
+}
+
+function parseHuffmanItems(raw) {
+  const parts = String(raw || "").split(/[\s,，;；]+/).filter(Boolean);
+  if (parts.length < 2) throw new Error("至少输入两个字符及权值。 ");
+  if (parts.length > 10) throw new Error("课堂演示建议不超过 10 个字符。 ");
+  const items = parts.map((part) => {
+    const match = part.match(/^([^:：]+)[:：](\d+(?:\.\d+)?)$/);
+    if (!match) throw new Error(`无法识别“${part}”，请使用 A:5 的格式。`);
+    const weight = Number(match[2]);
+    if (!Number.isFinite(weight) || weight <= 0) throw new Error("权值必须是正数。 ");
+    return { label: match[1], weight };
+  });
+  if (new Set(items.map((item) => item.label)).size !== items.length) throw new Error("字符标签不能重复。 ");
+  return items;
+}
+
+function renderHuffmanControls() {
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>字符与权值</h3>
+      <p>每项使用“字符:权值”，算法会自动维护最小优先队列。</p>
+      <label class="sort-input-label" for="huffmanInput">频率表</label>
+      <input id="huffmanInput" class="wide-input" value="A:5,B:9,C:12,D:13,E:16,F:45" aria-describedby="huffmanHint">
+      <small id="huffmanHint" class="sort-input-hint">权值越大，最终编码通常越短。</small>
+      <div class="button-row"><button id="huffmanRun" class="primary-btn">构造哈夫曼树</button></div>
+    </section>`;
+  document.querySelector("#huffmanRun").addEventListener("click", () => {
+    try { useLabSteps(labs.huffman.run(parseHuffmanItems(document.querySelector("#huffmanInput").value))); } catch (error) { showToast(error.message); }
+  });
+}
+
+function renderGraphControls(config) {
+  const defaultInput = config.weighted ? DEFAULT_WEIGHTED_GRAPH : DEFAULT_UNWEIGHTED_GRAPH;
+  const startControl = config.noStart ? "" : `
+    <label class="sort-input-label" for="graphStart">起点</label>
+    <input id="graphStart" class="wide-input graph-start-input" value="A" maxlength="8">`;
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>${escapeHtml(config.title)}</h3>
+      <p>${config.weighted ? "每条边使用 A-B:4，权值必须为正数。" : "每条边使用 A-B，当前按无向图演示。"}</p>
+      <label class="sort-input-label" for="graphEdges">${config.weighted ? "带权边集" : "无权边集"}</label>
+      <textarea id="graphEdges" class="textarea-input graph-edge-input" rows="5" aria-describedby="graphEdgeHint">${escapeHtml(defaultInput)}</textarea>
+      <small id="graphEdgeHint" class="sort-input-hint">逗号或换行分隔，最多 8 个顶点、24 条边。</small>
+      ${startControl}
+      <div class="button-row"><button id="graphRun" class="primary-btn">重建图并演示</button></div>
+    </section>`;
+  document.querySelector("#graphRun").addEventListener("click", () => {
+    try {
+      const graph = parseGraphInput(document.querySelector("#graphEdges").value, config.weighted);
+      const start = config.noStart ? graph.nodes[0] : document.querySelector("#graphStart").value.trim();
+      useLabSteps(labs.graph.run(graph, config.method, start));
+    } catch (error) { showToast(error.message); }
+  });
+}
+
+function renderSortModuleControls(config) {
+  const profile = config.profile.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+  const inputHint = config.method === "radix"
+    ? "请输入 2 至 14 个非负整数，使用逗号分隔。"
+    : config.method === "external"
+      ? "建议输入 6 至 14 个整数，记录越多越容易看清归并段变化。"
+      : "请输入 2 至 14 个整数，使用逗号分隔。";
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>${escapeHtml(config.title)}</h3>
+      <p>${escapeHtml(config.intro)}</p>
+      <dl class="sort-profile">${profile}</dl>
+      <label class="sort-input-label" for="sortArray">待排序序列</label>
+      <input id="sortArray" class="wide-input" value="${escapeHtml(config.defaultValues.join(","))}" aria-describedby="sortInputHint">
+      <small id="sortInputHint" class="sort-input-hint">${escapeHtml(inputHint)}</small>
+      <div class="button-row"><button id="sortRun" class="primary-btn">应用序列并重建流程</button></div>
+    </section>`;
   document.querySelector("#sortRun").addEventListener("click", () => {
     try {
       const values = parseNumberList(document.querySelector("#sortArray").value, 14);
-      if (values.some((value) => value < 0)) throw new Error("排序演示建议使用非负整数，基数排序必须为非负整数。 ");
-      useLabSteps(labs.sort.run(values, document.querySelector("#sortMethod").value));
+      if (values.length < 2) throw new Error("请至少输入两个整数。 ");
+      if (config.method === "radix" && values.some((value) => value < 0)) throw new Error("基数排序实验只支持非负整数。 ");
+      useLabSteps(labs.sort.run(values, config.method));
     } catch (error) { showToast(error.message); }
   });
+}
+
+function renderCoBuildPipelineControls() {
+  els.controlArea.innerHTML = "";
 }
 
 function renderCoHardwareFlowControls() {
@@ -3679,13 +5275,40 @@ function renderCoHardwareFlowControls() {
       <h3>整机指令过程</h3>
       <p>默认按第一条“取数”指令逐拍拆解。学生先看懂一条指令，再看完整程序。</p>
       <div class="co-flow-actions" role="group" aria-label="整机指令过程演示方式">
-        <button type="button" class="co-flow-action is-primary" data-mode="load-detail"><strong>单条 LOAD 细讲</strong><span>完整拆解一条取数指令</span></button>
-        <button type="button" class="co-flow-action" data-mode="program"><strong>完整程序逐拍</strong><span>执行 y=a*b+c</span></button>
+        <button type="button" class="co-flow-action is-primary" data-mode="load-detail" aria-pressed="true"><strong>单条 LOAD 细讲</strong><span>完整拆解一条取数指令</span></button>
+        <button type="button" class="co-flow-action" data-mode="program" aria-pressed="false"><strong>完整程序逐拍</strong><span>执行 y=a*b+c</span></button>
       </div>
     </section>`;
   document.querySelectorAll(".co-flow-action").forEach((button) => {
     button.addEventListener("click", () => {
+      document.querySelectorAll(".co-flow-action").forEach((item) => {
+        const selected = item === button;
+        item.classList.toggle("is-primary", selected);
+        item.setAttribute("aria-pressed", String(selected));
+      });
       useLabSteps(labs.coHardwareFlow.run(button.dataset.mode));
+    });
+  });
+}
+
+function renderCoPerformanceControls() {
+  const cases = CO_PERFORMANCE_CASES.map((item, index) => `<button type="button" class="co-perf-case ${index === 0 ? "is-selected" : ""}" data-performance-case="${escapeHtml(item.id)}" aria-pressed="${index === 0 ? "true" : "false"}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.desc)}</span></button>`).join("");
+  els.controlArea.innerHTML = `
+    <section class="block">
+      <h3>课堂示例</h3>
+      <p>不做真实跑分。请选择一个确定的教材模型，再按“系统 → 时钟 → CPI → 时间 → 单位”逐步观察。</p>
+      <div class="co-perf-case-list" role="group" aria-label="性能指标课堂示例">${cases}</div>
+    </section>`;
+  document.querySelectorAll("[data-performance-case]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const selected = CO_PERFORMANCE_CASES.find((item) => item.id === button.dataset.performanceCase);
+      if (!selected) return;
+      document.querySelectorAll("[data-performance-case]").forEach((item) => {
+        const active = item === button;
+        item.classList.toggle("is-selected", active);
+        item.setAttribute("aria-pressed", String(active));
+      });
+      useLabSteps(labs.coPerformance.run(selected));
     });
   });
 }
@@ -3693,30 +5316,15 @@ function renderCoHardwareFlowControls() {
 function renderCoRadixControls() {
   els.controlArea.innerHTML = `
     <section class="block">
-      <h3>二进制转换与编码</h3>
-      <p>先只看进制转换：二进制为主，八进制和十六进制都从二进制分组得到。</p>
-      <div class="input-row"><input id="coRadixValue" type="number" step="any" value="10.625"><button id="coRadixRun" class="primary-btn">开始转换</button></div>
-    </section>
-    <section class="block">
-      <h3>整数机器数补充</h3>
-      <p id="coRadixWidthHint">只有输入整数时，才需要选择机器用几个二进制位保存它；小数会跳过原码、反码、补码。</p>
-      <div class="select-row"><select id="coRadixWidth"><option value="4">4 位：只够演示小范围整数</option><option value="8" selected>8 位：课堂最常用</option><option value="16">16 位：看更大的整数</option></select></div>
+      <h3>二进制转换</h3>
+      <p>整数和小数分开计算：整数看余数，小数看每次乘 2 取出的整数位。</p>
+      <div class="co-radix-method-strip"><span>整数</span><strong>÷ 2 取余</strong><i>→</i><span>小数</span><strong>× 2 取整</strong></div>
+      <label class="co-radix-input-label" for="coRadixValue">十进制输入</label>
+      <div class="input-row"><input id="coRadixValue" type="number" step="any" value="10.625" aria-describedby="coRadixHint"><button id="coRadixRun" class="primary-btn">开始转换</button></div>
+      <small id="coRadixHint" class="co-radix-input-hint">推荐先试 10.625，再试 0.1 观察无限小数。</small>
     </section>`;
-  const radixValueInput = document.querySelector("#coRadixValue");
-  const radixWidthSelect = document.querySelector("#coRadixWidth");
-  const radixWidthHint = document.querySelector("#coRadixWidthHint");
-  const updateRadixWidthState = () => {
-    const value = Number(radixValueInput.value);
-    const isInteger = Number.isFinite(value) && Number.isInteger(value);
-    radixWidthSelect.disabled = !isInteger;
-    radixWidthHint.textContent = isInteger
-      ? "当前输入是整数：下面的位数会用于演示无符号数、原码、反码、补码。"
-      : "当前输入含小数：只讲进制转换，小数的机器存储放到浮点实验里讲。";
-  };
-  radixValueInput.addEventListener("input", updateRadixWidthState);
-  updateRadixWidthState();
   document.querySelector("#coRadixRun").addEventListener("click", () => {
-    try { useLabSteps(labs.coRadix.run(coParseDecimal("#coRadixValue", "十进制数"), coParseWidth("#coRadixWidth"))); } catch (error) { showToast(error.message); }
+    try { useLabSteps(labs.coRadix.run(coParseDecimal("#coRadixValue", "十进制数"))); } catch (error) { showToast(error.message); }
   });
 }
 
@@ -3751,15 +5359,18 @@ function renderCoAluControls() {
 function renderCoFloatControls() {
   els.controlArea.innerHTML = `
     <section class="block">
-      <h3>十进制编码</h3>
-      <p>把十进制数存入 32 位单精度格式，观察最终位模式。</p>
-      <div class="input-row"><input id="coFloatValue" type="number" step="any" value="3.1415926"><button id="coFloatEncode" class="primary-btn">编码</button></div>
+      <h3>十进制 → binary32</h3>
+      <p>把输入值存入 32 位单精度格式，观察舍入后的十六进制编码与字段。</p>
+      <label class="co-float-input-label" for="coFloatValue">十进制数</label>
+      <div class="input-row"><input id="coFloatValue" type="number" step="any" value="3.1415926"><button id="coFloatEncode" class="primary-btn">开始编码</button></div>
     </section>
-    <section class="block">
-      <h3>十六进制解码</h3>
-      <p>输入 8 位十六进制单精度编码，例如 40490FDB。</p>
-      <div class="input-row"><input id="coFloatHex" value="40490FDB"><button id="coFloatDecode" class="mini-btn">解码</button></div>
-    </section>`;
+    <details class="block co-float-decode-control">
+      <summary>已有十六进制编码？</summary>
+      <h3>十六进制 → 十进制</h3>
+      <p>输入 8 位十六进制编码，按 IEEE 754 字段反解，例如 40490FDB。</p>
+      <label class="co-float-input-label" for="coFloatHex">8 位十六进制编码</label>
+      <div class="input-row"><input id="coFloatHex" value="40490FDB" inputmode="text" maxlength="8"><button id="coFloatDecode" class="mini-btn">开始解码</button></div>
+    </details>`;
   document.querySelector("#coFloatEncode").addEventListener("click", () => {
     try {
       const value = Number(document.querySelector("#coFloatValue").value);
@@ -3808,9 +5419,16 @@ function renderTabs() {
 }
 
 function renderCases(module) {
+  if (els.quickBlock) {
+    els.quickBlock.hidden = module.cases.length === 0;
+    els.quickBlock.open = false;
+  }
   els.caseList.innerHTML = module.cases.map((item, index) => `<button class="case-card" data-case="${index}"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.desc)}</span></button>`).join("");
   els.caseList.querySelectorAll(".case-card").forEach((button) => {
-    button.addEventListener("click", () => useLabSteps(module.cases[Number(button.dataset.case)].run()));
+    button.addEventListener("click", () => {
+      useLabSteps(module.cases[Number(button.dataset.case)].run());
+      if (els.quickBlock) els.quickBlock.open = false;
+    });
   });
 }
 
@@ -3818,7 +5436,16 @@ function selectModule(moduleId) {
   stopPlayback();
   app.moduleId = moduleId;
   const module = getActiveModule();
+  document.body.classList.toggle("co-build-mode", module.id === "co-build-pipeline");
   document.body.classList.toggle("co-hardware-mode", module.id === "co-hardware-flow");
+  document.body.classList.toggle("co-performance-mode", module.id === "co-performance");
+  document.body.classList.toggle("co-radix-mode", module.id === "co-radix");
+  document.body.classList.toggle("co-float-mode", module.id === "co-float");
+  const compactWorkbench = module.id.startsWith("sort-") || module.compactWorkbench;
+  document.body.classList.toggle("sort-mode", compactWorkbench);
+  els.playBtn.hidden = Boolean(module.manualOnly);
+  els.speed.closest(".speed-label").hidden = Boolean(module.manualOnly);
+  els.resetBtn.textContent = module.id === "co-build-pipeline" ? "返回第一步" : compactWorkbench ? "恢复默认" : "重置";
   renderShellMeta(module);
   renderTabs();
   els.moduleCategory.textContent = module.category;
@@ -3827,7 +5454,16 @@ function selectModule(moduleId) {
   els.moduleNotes.innerHTML = module.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("");
   module.controls();
   renderCases(module);
-  setSteps([module.lab.intro()], { play: false });
+  const initialSteps = typeof module.initialSteps === "function"
+    ? module.initialSteps()
+    : module.id === "co-hardware-flow"
+      ? module.lab.run("load-detail")
+      : [module.lab.intro()];
+  setSteps(initialSteps, { play: false });
+}
+
+function renderSpeed() {
+  els.speedValue.textContent = CONFIG.speedLabels[els.speed.value] || CONFIG.speedLabels[3];
 }
 
 els.prevBtn.addEventListener("click", prevStep);
@@ -3836,14 +5472,35 @@ els.nextBtn.addEventListener("click", () => {
   nextStep();
 });
 els.playBtn.addEventListener("click", () => app.timer ? stopPlayback() : startPlayback());
+els.resetBtn.addEventListener("click", () => {
+  selectModule(app.moduleId);
+  focusBuildStageOnMobile();
+});
 els.speed.addEventListener("input", () => {
+  renderSpeed();
   if (app.timer) startPlayback();
 });
 
+document.addEventListener("keydown", (event) => {
+  if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement?.tagName)) return;
+  if (event.key === "ArrowLeft") prevStep();
+  if (event.key === "ArrowRight") {
+    stopPlayback();
+    nextStep();
+  }
+  if (event.key === " ") {
+    event.preventDefault();
+    app.timer ? stopPlayback() : startPlayback();
+  }
+});
+
 // 允许章节树入口通过 ?module= 直达指定实验。
+const MODULE_ALIASES = { sorting: "sort-quick" };
 const requestedModuleId = new URLSearchParams(window.location.search).get("module");
-if (MODULES.some((module) => module.id === requestedModuleId)) {
-  app.moduleId = requestedModuleId;
+const resolvedModuleId = MODULE_ALIASES[requestedModuleId] || requestedModuleId;
+if (MODULES.some((module) => module.id === resolvedModuleId)) {
+  app.moduleId = resolvedModuleId;
 }
 
+renderSpeed();
 selectModule(app.moduleId);

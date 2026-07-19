@@ -1204,10 +1204,6 @@ a.protocol-row:focus-visible {
   background: oklch(93.8% 0.014 82);
 }
 
-.protocol-row.is-recommended {
-  background: oklch(94.8% 0.017 82);
-}
-
 .protocol-id,
 .protocol-metric,
 .protocol-action {
@@ -2040,10 +2036,6 @@ a.protocol-row:focus-visible {
 .compact-course-page a.protocol-row:hover,
 .compact-course-page a.protocol-row:focus-visible {
   background: oklch(95.5% 0.01 82);
-}
-
-.compact-course-page .protocol-row.is-recommended {
-  background: var(--console-paper-strong);
 }
 
 .compact-course-page .protocol-id {
