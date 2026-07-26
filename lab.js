@@ -1231,6 +1231,13 @@ function coSimpleArithmeticVisual({ operation, step, phase, decimalExpression, r
 
 const CO_FLOAT32 = new Float32Array(1);
 const CO_UINT32 = new Uint32Array(CO_FLOAT32.buffer);
+const CO_FLOAT_EXPONENT_BIAS = 127;
+const CO_FLOAT_EXPONENT_MAX = 255;
+const CO_FLOAT_FRACTION_BITS = 23;
+const CO_FLOAT_HIDDEN_BIT = 2 ** CO_FLOAT_FRACTION_BITS;
+const CO_FLOAT_MIN_EXPONENT = -126;
+const CO_FLOAT_MAX_EXPONENT = 127;
+const CO_FLOAT_GRS_BITS = 3;
 
 function coFloatBitsFromNumber(value) {
   CO_FLOAT32[0] = Number(value);
@@ -1254,27 +1261,53 @@ function coDecodeFloat32(bits) {
   const fractionBits = fraction.toString(2).padStart(23, "0");
   const exponentBits = exponent.toString(2).padStart(8, "0");
   const bitsText = value.toString(2).padStart(32, "0");
-  const signText = sign ? "负数" : "正数";
   let kind = "normal";
-  let formula = `(-1)^${sign} × 1.尾数 × 2^${exponent - 127}`;
-  let mantissaInt = (1 << 23) + fraction;
+  let formula = `(-1)^${sign} × (1 + F/2^23) × 2^(${exponent} - 127)`;
+  let mantissaInt = CO_FLOAT_HIDDEN_BIT + fraction;
+  let unbiased = exponent - CO_FLOAT_EXPONENT_BIAS;
   if (exponent === 0 && fraction === 0) {
     kind = "zero";
-    formula = `${sign ? "-" : "+"}0`;
+    formula = `(-1)^${sign} × 0`;
     mantissaInt = 0;
+    unbiased = null;
   } else if (exponent === 0) {
     kind = "subnormal";
-    formula = `(-1)^${sign} × 0.尾数 × 2^-126`;
+    formula = `(-1)^${sign} × (F/2^23) × 2^-126`;
     mantissaInt = fraction;
-  } else if (exponent === 255 && fraction === 0) {
+    unbiased = CO_FLOAT_MIN_EXPONENT;
+  } else if (exponent === CO_FLOAT_EXPONENT_MAX && fraction === 0) {
     kind = "infinity";
-    formula = `${sign ? "负" : "正"}无穷大`;
+    formula = sign ? "-∞" : "+∞";
     mantissaInt = 0;
-  } else if (exponent === 255) {
+    unbiased = null;
+  } else if (exponent === CO_FLOAT_EXPONENT_MAX) {
     kind = "nan";
-    formula = "不是一个有效数值";
+    formula = "NaN（F ≠ 0，不表示实数）";
     mantissaInt = 0;
+    unbiased = null;
   }
+  const numberValue = coFloatFromBits(value);
+  const valueText = kind === "nan"
+    ? "NaN"
+    : kind === "infinity"
+      ? sign ? "-∞" : "+∞"
+      : kind === "zero"
+        ? sign ? "-0" : "+0"
+        : String(numberValue);
+  const signText = kind === "nan"
+    ? "NaN 的符号位不表示数值正负"
+    : kind === "zero"
+      ? sign ? "负零" : "正零"
+      : kind === "infinity"
+        ? sign ? "负无穷大" : "正无穷大"
+        : sign ? "负数" : "正数";
+  const significandText = kind === "normal"
+    ? `1.${fractionBits}`
+    : kind === "subnormal"
+      ? `0.${fractionBits}`
+      : kind === "zero"
+        ? "0"
+        : "不适用";
   return {
     bits: value,
     bitsText,
@@ -1282,13 +1315,15 @@ function coDecodeFloat32(bits) {
     signText,
     exponent,
     exponentBits,
-    unbiased: exponent - 127,
     fraction,
     fractionBits,
     kind,
     formula,
     mantissaInt,
-    value: coFloatFromBits(value),
+    unbiased,
+    value: numberValue,
+    valueText,
+    significandText,
   };
 }
 
@@ -1303,18 +1338,278 @@ function coFloatKindLabel(kind) {
 }
 
 function coFloatFieldVisual(label, bits, kind, bitHigh, detail) {
-  const cells = String(bits).split("").map((bit, index) => `<span class="co-float-bit"><b>${bit}</b><i>${bitHigh - index}</i></span>`).join("");
-  return `<section class="co-float-field ${kind}"><header><strong>${escapeHtml(label)}</strong><span>${bits.length} 位</span></header><div class="co-float-field-bits" style="--field-count:${bits.length}">${cells}</div><p>${escapeHtml(detail)}</p></section>`;
+  const cells = String(bits).split("").map((bit, index) => `<span class="co-float-bit" aria-hidden="true"><b>${bit}</b><i>${bitHigh - index}</i></span>`).join("");
+  return `<section class="co-float-field ${kind}" role="group" aria-label="${escapeHtml(`${label}：${bits}`)}"><header><strong>${escapeHtml(label)}</strong><span>${bits.length} 位</span></header><div class="co-float-field-bits" style="--field-count:${bits.length}">${cells}</div><p>${escapeHtml(detail)}</p></section>`;
 }
 
-function coFloatVisual(info, metrics = []) {
+function coFloatClassificationTable(info) {
+  const rows = [
+    { kind: "zero", condition: "E = 0，F = 0", type: "±0", rule: "(-1)^S × 0" },
+    { kind: "subnormal", condition: "E = 0，F ≠ 0", type: "非规格化数", rule: "(-1)^S × (F/2^23) × 2^-126" },
+    { kind: "normal", condition: "1 ≤ E ≤ 254", type: "规格化数", rule: "(-1)^S × (1 + F/2^23) × 2^(E-127)" },
+    { kind: "infinity", condition: "E = 255，F = 0", type: "±∞", rule: "S = 0 为 +∞，S = 1 为 -∞" },
+    { kind: "nan", condition: "E = 255，F ≠ 0", type: "NaN", rule: "F 携带状态/载荷，不参与实数计算" },
+  ];
+  return `<section class="co-float-classification" aria-labelledby="coFloatClassTitle"><header><strong id="coFloatClassTitle">先看 E，再看 F</strong><span>特殊值也由同一组 32 位字段判定</span></header><div class="co-float-class-table-wrap" tabindex="0" aria-label="IEEE 754 分类表，可横向滚动"><table><caption class="co-sr-only">IEEE 754 单精度字段分类规则</caption><thead><tr><th scope="col">阶码 / 尾数条件</th><th scope="col">类型</th><th scope="col">解释规则</th><th scope="col">状态</th></tr></thead><tbody>${rows.map((row) => `<tr class="${row.kind === info.kind ? "is-current" : ""}"><th scope="row"><code>${escapeHtml(row.condition)}</code></th><td><strong>${escapeHtml(row.type)}</strong></td><td>${escapeHtml(row.rule)}</td><td>${row.kind === info.kind ? `<b>当前：${escapeHtml(info.valueText)}</b>` : "—"}</td></tr>`).join("")}</tbody></table></div></section>`;
+}
+
+function coFloatVisual(info, metrics = [], options = {}) {
   const signBits = info.bitsText.slice(0, 1);
   const exponentBits = info.bitsText.slice(1, 9);
   const fractionBits = info.bitsText.slice(9);
-  const isNormal = info.kind === "normal";
-  const exponentRule = isNormal ? `${info.exponent} - 127 = ${info.unbiased}` : info.exponent === 0 ? "E = 0，按零或非规格化数解释" : "E = 255，按无穷大或 NaN 解释";
-  const hiddenBit = isNormal ? "1" : "0";
-  return `<div class="co-visual co-float-visual"><div class="co-float-header"><div><span>IEEE 754 · binary32</span><strong>${coHex32(info.bits)}</strong></div><em>${escapeHtml(coFloatKindLabel(info.kind))}</em></div>${coMetrics(metrics)}<div class="co-float-axis"><span>bit 31</span><span>bit 30 - 23</span><span>bit 22 - 0</span></div><div class="co-float-word">${coFloatFieldVisual("S", signBits, "sign", 31, `符号位：${info.sign} 表示${info.signText}`)}${coFloatFieldVisual("E · 阶码字段", exponentBits, "exponent", 30, `存储阶码 ${info.exponent}`)}${coFloatFieldVisual("F · 尾数字段", fractionBits, "fraction", 22, "保存有效尾数的小数部分")}</div><div class="co-float-decode"><div><span>符号因子</span><strong>(-1)^${info.sign} = ${info.sign ? "-1" : "+1"}</strong></div><div><span>真实阶码</span><strong>${escapeHtml(exponentRule)}</strong></div><div><span>有效尾数</span><strong>${hiddenBit}.${escapeHtml(fractionBits)}</strong></div></div><div class="co-float-equation"><span>数值解释</span><strong>${escapeHtml(info.formula)}</strong><small>当前十进制值：${escapeHtml(info.value)}</small></div></div>`;
+  const exponentRule = info.kind === "normal"
+    ? `${info.exponent} - ${CO_FLOAT_EXPONENT_BIAS} = ${info.unbiased}`
+    : info.kind === "subnormal"
+      ? `1 - ${CO_FLOAT_EXPONENT_BIAS} = ${CO_FLOAT_MIN_EXPONENT}`
+      : info.exponent === 0
+        ? "E = 0，零不使用阶码公式"
+        : "E = 255，保留给无穷大或 NaN";
+  const signRule = info.kind === "nan" ? "不作为数值正负解释" : `S = ${info.sign}，${info.signText}`;
+  const fractionRule = info.kind === "nan"
+    ? "F ≠ 0 表示 NaN，并携带状态/载荷"
+    : info.kind === "infinity"
+      ? "F = 0 与 E = 255 共同表示无穷大"
+      : info.kind === "zero"
+        ? "F = 0 与 E = 0 共同表示零"
+        : "保存有效尾数的小数部分";
+  const classTable = options.showClassification === false ? "" : coFloatClassificationTable(info);
+  return `<div class="co-visual co-float-visual"><div class="co-float-header"><div><span>IEEE 754 · binary32</span><strong>${coHex32(info.bits)}</strong></div><em>${escapeHtml(coFloatKindLabel(info.kind))}</em></div>${metrics.length ? coMetrics(metrics) : ""}<div class="co-float-word-scroll" tabindex="0" aria-label="32 位单精度字段，可横向滚动"><div class="co-float-axis"><span>bit 31</span><span>bit 30 - 23</span><span>bit 22 - 0</span></div><div class="co-float-word">${coFloatFieldVisual("S · 符号", signBits, "sign", 31, signRule)}${coFloatFieldVisual("E · 阶码", exponentBits, "exponent", 30, `存储阶码 E = ${info.exponent}`)}${coFloatFieldVisual("F · 尾数", fractionBits, "fraction", 22, fractionRule)}</div></div><div class="co-float-decode"><div><span>符号规则</span><strong>${escapeHtml(signRule)}</strong></div><div><span>真实阶码</span><strong>${escapeHtml(exponentRule)}</strong></div><div><span>有效尾数</span><strong>${escapeHtml(info.significandText)}</strong></div></div>${classTable}<div class="co-float-equation"><span>数值解释</span><strong>${escapeHtml(info.formula)}</strong><small>当前解释：${escapeHtml(info.valueText)}</small></div></div>`;
+}
+
+function coFloatFlipSign(bits) {
+  return ((Number(bits) >>> 0) ^ 0x80000000) >>> 0;
+}
+
+function coFloatShiftRightJam(value, shift) {
+  const source = BigInt(value);
+  if (shift <= 0) return source << BigInt(-shift);
+  const distance = BigInt(shift);
+  const shifted = source >> distance;
+  const discardedMask = (1n << distance) - 1n;
+  return (source & discardedMask) === 0n ? shifted : shifted | 1n;
+}
+
+function coFloatScaleWithJam(value, binaryPower) {
+  return binaryPower >= 0
+    ? BigInt(value) << BigInt(binaryPower)
+    : coFloatShiftRightJam(value, -binaryPower);
+}
+
+function coFloatBitLength(value) {
+  const magnitude = BigInt(value);
+  return magnitude === 0n ? 0 : magnitude.toString(2).length;
+}
+
+function coFloatFormatExtended(value) {
+  const magnitude = BigInt(value);
+  const rawBits = magnitude.toString(2);
+  const mainWidth = Math.max(CO_FLOAT_FRACTION_BITS + 1, rawBits.length - CO_FLOAT_GRS_BITS);
+  const bits = rawBits.padStart(mainWidth + CO_FLOAT_GRS_BITS, "0");
+  const main = bits.slice(0, -CO_FLOAT_GRS_BITS);
+  const integerWidth = Math.max(1, main.length - CO_FLOAT_FRACTION_BITS);
+  const grs = bits.slice(-CO_FLOAT_GRS_BITS).split("");
+  return `${main.slice(0, integerWidth)}.${main.slice(integerWidth)}  |  G=${grs[0]} R=${grs[1]} S=${grs[2]}`;
+}
+
+function coFloatRoundToNearestEven(normalizedExtended) {
+  const extended = BigInt(normalizedExtended);
+  const retained = extended >> BigInt(CO_FLOAT_GRS_BITS);
+  const guard = Number((extended >> 2n) & 1n);
+  const round = Number((extended >> 1n) & 1n);
+  const sticky = Number(extended & 1n);
+  const retainedLsb = Number(retained & 1n);
+  const increment = guard === 1 && (round === 1 || sticky === 1 || retainedLsb === 1);
+  return {
+    retained,
+    retainedLsb,
+    guard,
+    round,
+    sticky,
+    increment,
+    inexact: guard === 1 || round === 1 || sticky === 1,
+    rounded: retained + (increment ? 1n : 0n),
+  };
+}
+
+// 用精确二进制整数保存运算主线，再从同一主线提取 G/R/S，避免演示值与最终位串分叉。
+function coFloat32AddTrace(aBits, sourceBBits, operation) {
+  if (operation !== "add" && operation !== "sub") throw new Error("浮点运算类型必须是 add 或 sub。 ");
+  const aInfo = coDecodeFloat32(aBits);
+  const sourceBInfo = coDecodeFloat32(sourceBBits);
+  const effectiveBBits = operation === "sub" ? coFloatFlipSign(sourceBBits) : Number(sourceBBits) >>> 0;
+  const bInfo = coDecodeFloat32(effectiveBBits);
+  const finiteKinds = new Set(["normal", "subnormal", "zero"]);
+  if (!finiteKinds.has(aInfo.kind) || !finiteKinds.has(bInfo.kind)) {
+    throw new Error("浮点加减实验请输入可表示为有限 binary32 的数。 ");
+  }
+
+  const aExponent = aInfo.kind === "normal" ? aInfo.unbiased : CO_FLOAT_MIN_EXPONENT;
+  const bExponent = bInfo.kind === "normal" ? bInfo.unbiased : CO_FLOAT_MIN_EXPONENT;
+  const aSignificand = BigInt(aInfo.mantissaInt);
+  const bSignificand = BigInt(bInfo.mantissaInt);
+  const targetExponent = Math.max(aExponent, bExponent);
+  const aShift = targetExponent - aExponent;
+  const bShift = targetExponent - bExponent;
+  const aAligned = coFloatShiftRightJam(aSignificand << BigInt(CO_FLOAT_GRS_BITS), aShift);
+  const bAligned = coFloatShiftRightJam(bSignificand << BigInt(CO_FLOAT_GRS_BITS), bShift);
+
+  const minimumExponent = Math.min(aExponent, bExponent);
+  const commonScale = minimumExponent - CO_FLOAT_FRACTION_BITS;
+  const exactA = aSignificand << BigInt(aExponent - minimumExponent);
+  const exactB = bSignificand << BigInt(bExponent - minimumExponent);
+  const signedA = aInfo.sign ? -exactA : exactA;
+  const signedB = bInfo.sign ? -exactB : exactB;
+  const exactSum = signedA + signedB;
+  const exactMagnitude = exactSum < 0n ? -exactSum : exactSum;
+  const zeroSign = aInfo.sign === 1 && bInfo.sign === 1 ? 1 : 0;
+  const resultSign = exactSum === 0n ? zeroSign : exactSum < 0n ? 1 : 0;
+  const rawExtended = exactMagnitude === 0n
+    ? 0n
+    : coFloatScaleWithJam(exactMagnitude, commonScale - targetExponent + CO_FLOAT_FRACTION_BITS + CO_FLOAT_GRS_BITS);
+  const exactExponent = exactMagnitude === 0n
+    ? null
+    : coFloatBitLength(exactMagnitude) - 1 + commonScale;
+  const normalizedExponent = exactMagnitude === 0n
+    ? targetExponent
+    : Math.max(exactExponent, CO_FLOAT_MIN_EXPONENT);
+  const normalizedExtended = exactMagnitude === 0n
+    ? 0n
+    : coFloatScaleWithJam(exactMagnitude, commonScale - normalizedExponent + CO_FLOAT_FRACTION_BITS + CO_FLOAT_GRS_BITS);
+  const rounding = coFloatRoundToNearestEven(normalizedExtended);
+  let roundedMantissa = rounding.rounded;
+  let roundedExponent = normalizedExponent;
+  let roundingCarry = false;
+  if (exactMagnitude !== 0n && exactExponent >= CO_FLOAT_MIN_EXPONENT && roundedMantissa >= 1n << 24n) {
+    roundedMantissa >>= 1n;
+    roundedExponent += 1;
+    roundingCarry = true;
+  }
+
+  const overflow = exactMagnitude !== 0n && roundedExponent > CO_FLOAT_MAX_EXPONENT;
+  let exponentField = 0;
+  let fractionField = 0;
+  if (overflow) {
+    exponentField = CO_FLOAT_EXPONENT_MAX;
+  } else if (exactMagnitude !== 0n && roundedMantissa !== 0n) {
+    if (roundedExponent === CO_FLOAT_MIN_EXPONENT && roundedMantissa < BigInt(CO_FLOAT_HIDDEN_BIT)) {
+      fractionField = Number(roundedMantissa);
+    } else {
+      exponentField = roundedExponent + CO_FLOAT_EXPONENT_BIAS;
+      fractionField = Number(roundedMantissa - BigInt(CO_FLOAT_HIDDEN_BIT));
+    }
+  }
+  const resultBits = ((resultSign ? 0x80000000 : 0) + exponentField * CO_FLOAT_HIDDEN_BIT + fractionField) >>> 0;
+  const resultInfo = coDecodeFloat32(resultBits);
+  const expectedValue = Math.fround(coFloatFromBits(aBits) + coFloatFromBits(effectiveBBits));
+  const expectedBits = coFloatBitsFromNumber(expectedValue);
+  if (resultBits !== expectedBits) throw new Error("浮点追踪结果校验失败，请更换输入后重试。 ");
+  const underflow = exactMagnitude !== 0n
+    && (resultInfo.kind === "subnormal" || resultInfo.kind === "zero")
+    && rounding.inexact;
+  const resultInexact = rounding.inexact || overflow;
+
+  return {
+    operation,
+    aInfo,
+    sourceBInfo,
+    bInfo,
+    effectiveBBits,
+    aExponent,
+    bExponent,
+    targetExponent,
+    aShift,
+    bShift,
+    aAligned,
+    bAligned,
+    exactSum,
+    exactMagnitude,
+    rawExtended,
+    resultSign,
+    exactExponent,
+    normalizedExponent,
+    normalizedExtended,
+    rounding,
+    roundedMantissa,
+    roundedExponent,
+    roundingCarry,
+    overflow,
+    underflow,
+    resultInexact,
+    resultBits,
+    resultInfo,
+  };
+}
+
+const CO_FLOAT_ADD_STAGES = ["对阶", "尾数加减", "尾数规格化", "舍入", "溢出判断"];
+
+function coFloatAddProcess(stageIndex) {
+  return `<div class="co-float-process-scroll" tabindex="0" aria-label="浮点加减五阶段流程，可横向滚动"><ol class="co-float-process">${CO_FLOAT_ADD_STAGES.map((label, index) => {
+    const state = index < stageIndex ? "is-done" : index === stageIndex ? "is-current" : "";
+    const stateText = index < stageIndex ? "已完成" : index === stageIndex ? "当前" : "待执行";
+    return `<li class="${state}"><b>${index + 1}</b><span>${escapeHtml(label)}</span><small>${stateText}</small></li>`;
+  }).join("")}</ol></div>`;
+}
+
+function coFloatAddOperandTable(trace) {
+  const rows = [
+    { label: "A", info: trace.aInfo, exponent: trace.aExponent, shift: trace.aShift, aligned: trace.aAligned },
+    { label: trace.operation === "sub" ? "−B（翻转符号位）" : "B", info: trace.bInfo, exponent: trace.bExponent, shift: trace.bShift, aligned: trace.bAligned },
+  ];
+  return `<div class="co-float-register-scroll" tabindex="0" aria-label="操作数寄存器，可横向滚动"><table class="co-float-register-table"><caption class="co-sr-only">浮点加减操作数的字段与对阶结果</caption><thead><tr><th scope="col">操作数</th><th scope="col">S</th><th scope="col">E 字段</th><th scope="col">对阶有效阶码</th><th scope="col">有效尾数</th><th scope="col">对阶后尾数 · GRS</th></tr></thead><tbody>${rows.map((row) => `<tr><th scope="row">${escapeHtml(row.label)}</th><td><code>${row.info.sign}</code></td><td><code>${escapeHtml(row.info.exponentBits)}</code></td><td><code>${row.exponent}</code>${row.info.kind === "zero" ? "<small>零无真实阶码，运算中按 −126 对齐</small>" : ""}</td><td><code>${escapeHtml(row.info.significandText)}</code></td><td><code>${escapeHtml(coFloatFormatExtended(row.aligned))}</code><small>${row.shift ? `右移 ${row.shift} 位` : "不移动"}</small></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function coFloatResultWord(info) {
+  return `<div class="co-float-result-scroll" tabindex="0" aria-label="最终 32 位结果，可横向滚动"><div class="co-float-result-word" role="group" aria-label="结果位串 ${info.bitsText}"><span class="sign"><small>S</small><b>${info.bitsText.slice(0, 1)}</b></span><span class="exponent"><small>E</small><b>${info.bitsText.slice(1, 9)}</b></span><span class="fraction"><small>F</small><b>${info.bitsText.slice(9)}</b></span></div></div>`;
+}
+
+function coFloatAddStageBody(trace, stageIndex) {
+  const signA = trace.aInfo.sign ? "−" : "+";
+  const signB = trace.bInfo.sign ? "−" : "+";
+  const rawSign = trace.resultSign ? "−" : "+";
+  if (stageIndex === 0) {
+    const shiftTarget = trace.aShift > trace.bShift ? "A" : trace.bShift > trace.aShift ? "B" : "两数阶码相同";
+    return `<section class="co-float-stage-work"><header><span>目标有效阶码</span><strong>E_eff = ${trace.targetExponent}</strong><small>${shiftTarget === "两数阶码相同" ? shiftTarget : `${shiftTarget} 的尾数向右移动`}</small></header><div class="co-float-stage-rule"><b>ΔE_eff = |${trace.aExponent} − ${trace.bExponent}| = ${Math.abs(trace.aExponent - trace.bExponent)}</b><span>E_eff 是对阶使用的有效阶码；零在运算中按 −126 对齐。右移位压入 G、R、S。</span></div></section>`;
+  }
+  if (stageIndex === 1) {
+    const operationName = trace.aInfo.sign === trace.bInfo.sign ? "同号，尾数相加" : "异号，尾数相减";
+    return `<section class="co-float-stage-work"><header><span>运算规则</span><strong>${operationName}</strong><small>结果符号 = ${trace.resultSign ? "负" : "正"}</small></header><div class="co-float-mantissa-operation"><code>${signA} ${escapeHtml(coFloatFormatExtended(trace.aAligned))}</code><code>${signB} ${escapeHtml(coFloatFormatExtended(trace.bAligned))}</code><b></b><code>${rawSign} ${escapeHtml(coFloatFormatExtended(trace.rawExtended))}</code></div><p>这里保留的是尚未规格化的尾数，阶码暂时仍为 <code>${trace.targetExponent}</code>。</p></section>`;
+  }
+  if (stageIndex === 2) {
+    let action = "尾数已经是 1.x，阶码不变";
+    if (trace.exactMagnitude === 0n) action = "尾数完全抵消，规格化结果为 0";
+    else if (trace.exactExponent > trace.targetExponent) action = `尾数右移 ${trace.exactExponent - trace.targetExponent} 位，阶码增至 ${trace.normalizedExponent}`;
+    else if (trace.exactExponent < CO_FLOAT_MIN_EXPONENT) action = `阶码到 ${CO_FLOAT_MIN_EXPONENT} 后停止左移，结果进入非规格化区`;
+    else if (trace.exactExponent < trace.targetExponent) action = `尾数左移 ${trace.targetExponent - trace.exactExponent} 位，阶码减至 ${trace.normalizedExponent}`;
+    const normalizedExponentText = trace.exactMagnitude === 0n ? "不适用" : trace.normalizedExponent;
+    return `<section class="co-float-stage-work"><header><span>规格化动作</span><strong>${escapeHtml(action)}</strong><small>尾数移动一位，阶码必须反向补偿一位</small></header><div class="co-float-normalize"><div><span>规格化前</span><code>${rawSign} ${escapeHtml(coFloatFormatExtended(trace.rawExtended))}</code><small>E = ${trace.targetExponent}</small></div><b aria-hidden="true">→</b><div><span>规格化后</span><code>${rawSign} ${escapeHtml(coFloatFormatExtended(trace.normalizedExtended))}</code><small>E = ${normalizedExponentText}</small></div></div></section>`;
+  }
+  if (stageIndex === 3) {
+    const rounding = trace.rounding;
+    const decision = rounding.increment
+      ? "G=1 且满足进位条件，保留尾数 +1"
+      : rounding.inexact
+        ? "存在移出位，但不足以进位"
+        : trace.overflow
+          ? "G/R/S 全 0，尾数无需进位；下一步仍需检查阶码范围"
+          : "G/R/S 全 0，尾数无需舍入";
+    const retainedBits = rounding.retained.toString(2).padStart(24, "0");
+    const roundedBits = trace.roundedMantissa.toString(2).padStart(24, "0");
+    return `<section class="co-float-stage-work"><header><span>舍入模式</span><strong>RNE · 就近舍入，遇中间值取偶数</strong><small>${escapeHtml(decision)}</small></header><div class="co-float-round-register"><div class="kept"><span>候选保留位（含隐藏位位置）</span><code>${escapeHtml(retainedBits)}</code><small>最低保留位 LSB = ${rounding.retainedLsb}</small></div><div class="grs"><span>附加位</span><b><i>G</i>${rounding.guard}</b><b><i>R</i>${rounding.round}</b><b><i>S</i>${rounding.sticky}</b></div><div class="round-result"><span>${rounding.increment ? "进位后" : "保持不变"}</span><code>${escapeHtml(roundedBits)}</code><small>${trace.roundingCarry ? "舍入产生最高位进位，阶码再加 1" : "未产生额外阶码进位"}</small></div></div><p><code>进位 = G ∧ (R ∨ S ∨ LSB)</code></p></section>`;
+  }
+  const finalInfo = trace.resultInfo;
+  const exponentCheck = trace.exactMagnitude === 0n
+    ? "尾数完全抵消为 0，不发生阶码上溢"
+    : trace.overflow
+      ? `${trace.roundedExponent} > ${CO_FLOAT_MAX_EXPONENT}，发生上溢`
+      : `${trace.roundedExponent} ≤ ${CO_FLOAT_MAX_EXPONENT}，无上溢`;
+  const rangeText = trace.underflow ? "结果微小且不精确，触发下溢" : finalInfo.kind === "subnormal" ? "结果是非规格化数，但本次结果精确" : "未触发下溢";
+  return `<section class="co-float-stage-work"><header><span>写回 binary32</span><strong>${escapeHtml(finalInfo.valueText)} · ${coHex32(finalInfo.bits)}</strong><small>${escapeHtml(coFloatKindLabel(finalInfo.kind))}</small></header><div class="co-float-boundary-checks"><div class="${trace.overflow ? "is-alert" : "is-ok"}"><span>阶码上溢</span><strong>${escapeHtml(exponentCheck)}</strong></div><div class="${trace.underflow ? "is-alert" : "is-ok"}"><span>微小结果</span><strong>${escapeHtml(rangeText)}</strong></div><div class="${trace.resultInexact ? "is-warn" : "is-ok"}"><span>精确性</span><strong>${trace.resultInexact ? "舍入或上溢后写回，结果不精确" : "结果可被 binary32 精确表示"}</strong></div></div>${coFloatResultWord(finalInfo)}<footer><span>最终结果</span><strong>${escapeHtml(finalInfo.valueText)}</strong><code>${coHex32(finalInfo.bits)}</code></footer></section>`;
+}
+
+function coFloatAddVisual(trace, stageIndex) {
+  const operator = trace.operation === "sub" ? "−" : "+";
+  const expression = `${trace.aInfo.valueText} ${operator} ${trace.sourceBInfo.valueText}`;
+  return `<article class="co-float-add-visual">${coFloatAddProcess(stageIndex)}<header class="co-float-add-expression"><span>binary32 运算</span><strong>${escapeHtml(expression)}</strong><small>输入先量化为单精度，再进入运算器</small></header>${coFloatAddOperandTable(trace)}${coFloatAddStageBody(trace, stageIndex)}</article>`;
 }
 
 class CoBaseLab {
@@ -2248,15 +2543,19 @@ class CoMultiplierLab extends CoBaseLab {
 class CoFloatLab extends CoBaseLab {
   constructor() { super("等待单精度编码"); }
   intro() {
-    return demoStep("浮点", "IEEE 754 单精度表示", "输入十进制数编码为 32 位 binary32，或输入 8 位十六进制编码反解符号位、阶码和尾数。", "数值 = 符号因子 × 有效尾数 × 2^真实阶码。", emptyVisual("IEEE 754 单精度实验", "输入十进制数或十六进制位串后开始。"));
+    const sample = coDecodeFloat32(0x3f800000);
+    return demoStep("结构", "binary32 = 1 位符号 + 8 位阶码 + 23 位尾数", "先用 1.0 的编码认识字段，再通过下方判别表理解 ±0、非规格化数、±∞ 和 NaN。", "任何位串都必须先看 E 和 F 分类，再选择解释公式。", coFloatVisual(sample, [{ label: "结构样例", value: "1.0" }, { label: "位数", value: "1 + 8 + 23 = 32" }]));
   }
   runEncode(value) {
     const bits = coFloatBitsFromNumber(value);
     const info = coDecodeFloat32(bits);
-    this.lastSummary = `${value} -> ${coHex32(bits)}`;
+    const inputValueText = Object.is(Number(value), -0) ? "-0" : String(value);
+    this.lastSummary = `${inputValueText} -> ${coHex32(bits)}`;
+    const roundingDifference = Number.isFinite(info.value) ? info.value - Number(value) : "超出有限范围";
     return [
-      demoStep("舍入", "十进制进入单精度格式", `本实验按 32 位单精度重新存储一次，展示最终位模式。实际存储值为 ${info.value}。`, "单精度只有 23 位显式尾数字段，很多十进制小数会被舍入。", coFloatVisual(info, [{ label: "输入值", value }, { label: "存储值", value: info.value }])),
-      demoStep("拆分", "拆成符号位、阶码和尾数", `最高 1 位是符号，接着 8 位阶码，最后 23 位尾数字段。当前分类是 ${coFloatKindLabel(info.kind)}。`, "偏置值 = 127；规格化数的有效尾数 = 1 + 尾数小数部分。", coFloatVisual(info, [{ label: "符号位", value: info.sign }, { label: "存储阶码", value: info.exponent }, { label: "真实阶码", value: info.unbiased }])),
+      demoStep("编码", "十进制先量化为 32 位单精度", `输入 ${inputValueText} 写入 binary32 后得到 ${coHex32(bits)}，实际存储值为 ${info.valueText}。`, "binary32 = S[31] | E[30:23] | F[22:0]。", coFloatVisual(info, [{ label: "输入值", value: inputValueText }, { label: "存储值", value: info.valueText }], { showClassification: false })),
+      demoStep("分类", "先看阶码 E，再看尾数字段 F", `当前 E=${info.exponent}、F=${info.fraction}，所以它属于${coFloatKindLabel(info.kind)}。表中高亮行就是本位串采用的解释规则。`, "E 全 0 或全 1 时，不能套用普通规格化数公式。", coFloatVisual(info, [{ label: "E", value: info.exponent }, { label: "F", value: info.fraction }, { label: "分类", value: coFloatKindLabel(info.kind) }])),
+      demoStep("解释", "套用当前分类对应的数值公式", `按当前字段解释得到 ${info.valueText}。输入与实际存储值之差为 ${roundingDifference}。`, info.formula, coFloatVisual(info, [{ label: "位模式", value: coHex32(bits) }, { label: "舍入差", value: roundingDifference }], { showClassification: false })),
     ];
   }
   runDecode(hex) {
@@ -2264,10 +2563,11 @@ class CoFloatLab extends CoBaseLab {
     if (!/^[0-9a-fA-F]{8}$/.test(clean)) throw new Error("请输入 8 位十六进制，例如 40490FDB。 ");
     const bits = Number.parseInt(clean, 16) >>> 0;
     const info = coDecodeFloat32(bits);
-    this.lastSummary = `${coHex32(bits)} -> ${info.value}`;
+    this.lastSummary = `${coHex32(bits)} -> ${info.valueText}`;
     return [
-      demoStep("解码", "读取 32 位位串", `把 ${coHex32(bits)} 展开为 1/8/23 三段字段，再根据阶码判断分类。`, "先分类，再套公式。", coFloatVisual(info, [{ label: "十六进制", value: coHex32(bits) }, { label: "分类", value: coFloatKindLabel(info.kind) }])),
-      demoStep("数值", "按浮点标准公式解释", `当前位串解释为 ${info.value}。如果阶码全 0 或全 1，就不是普通规格化数。`, info.formula, coFloatVisual(info, [{ label: "数值", value: info.value }, { label: "分类", value: coFloatKindLabel(info.kind) }])),
+      demoStep("拆字段", "把十六进制展开为 S / E / F", `${coHex32(bits)} 展开后，最高 1 位是 S，中间 8 位是 E，最后 23 位是 F。`, "binary32 = 1 + 8 + 23 位。", coFloatVisual(info, [{ label: "十六进制", value: coHex32(bits) }, { label: "完整位串", value: info.bitsText }], { showClassification: false })),
+      demoStep("分类", "用 E 和 F 判定普通数或特殊值", `当前 E=${info.exponent}、F=${info.fraction}，判定为${coFloatKindLabel(info.kind)}。`, "判别顺序：先 E，再 F；S 只在分类后解释。", coFloatVisual(info, [{ label: "E", value: info.exponent }, { label: "F", value: info.fraction }, { label: "当前类型", value: coFloatKindLabel(info.kind) }])),
+      demoStep("解释", "按对应公式得到最终含义", `当前位串解释为 ${info.valueText}。无穷大和 NaN 没有普通数的真实阶码与有效尾数。`, info.formula, coFloatVisual(info, [{ label: "最终解释", value: info.valueText }, { label: "分类", value: coFloatKindLabel(info.kind) }], { showClassification: false })),
     ];
   }
 }
@@ -2275,53 +2575,26 @@ class CoFloatLab extends CoBaseLab {
 class CoFloatAddLab extends CoBaseLab {
   constructor() { super("等待浮点加减"); }
   intro() {
-    return demoStep("浮点", "浮点加减过程", "输入两个有限规格化单精度数，观察对阶、尾数加减、规格化和最终舍入结果。", "第一版只演示规格化数主路径。", emptyVisual("浮点加减实验", "输入两个有限规格化数后开始。"));
+    const trace = coFloat32AddTrace(coFloatBitsFromNumber(1.5), coFloatBitsFromNumber(0.25), "add");
+    return demoStep("流程", "浮点加减固定经过五个阶段", "以 1.5 + 0.25 为结构样例。运行后可逐步观察对阶、尾数运算、规格化、RNE 舍入和溢出判断。", "输入先量化为 binary32；所有移出位进入 G/R/S。", coFloatAddVisual(trace, 0));
   }
   run(a, b, op) {
+    if (op !== "add" && op !== "sub") throw new Error("请选择加法或减法。 ");
     const av = Math.fround(a);
-    const bv = Math.fround(op === "sub" ? -b : b);
-    const aInfo = coDecodeFloat32(coFloatBitsFromNumber(av));
-    const bInfo = coDecodeFloat32(coFloatBitsFromNumber(bv));
-    if (aInfo.kind !== "normal" || bInfo.kind !== "normal") return this.unsupported("暂不演示非规格化输入", `当前甲=${coFloatKindLabel(aInfo.kind)}，乙=${coFloatKindLabel(bInfo.kind)}。第一版只处理有限规格化单精度数。`);
-    const left = aInfo.unbiased > bInfo.unbiased || (aInfo.unbiased === bInfo.unbiased && aInfo.mantissaInt >= bInfo.mantissaInt) ? aInfo : bInfo;
-    const right = left === aInfo ? bInfo : aInfo;
-    const diff = left.unbiased - right.unbiased;
-    const shifted = diff >= 31 ? 0 : right.mantissaInt >> diff;
-    const sameSign = aInfo.sign === bInfo.sign;
-    let rawMantissa = sameSign ? left.mantissaInt + shifted : left.mantissaInt - shifted;
-    let rawExponent = left.unbiased;
-    let rawSign = sameSign ? left.sign : left.sign;
-    if (rawMantissa === 0) {
-      const zeroInfo = coDecodeFloat32(coFloatBitsFromNumber(0));
-      this.lastSummary = `${a} ${op === "sub" ? "-" : "+"} ${b} = 0`;
-      return [demoStep("结果", "尾数抵消为 0", "两个数对阶后有效尾数完全抵消，结果为 +0。", "尾数 = 0。", coFloatVisual(zeroInfo, [{ label: "结果", value: 0 }]))];
-    }
-    while (rawMantissa >= (1 << 24)) {
-      rawMantissa >>= 1;
-      rawExponent += 1;
-    }
-    while (rawMantissa < (1 << 23)) {
-      rawMantissa <<= 1;
-      rawExponent -= 1;
-    }
-    const final = Math.fround(op === "sub" ? a - b : a + b);
-    const finalInfo = coDecodeFloat32(coFloatBitsFromNumber(final));
-    if (finalInfo.kind !== "normal" && finalInfo.kind !== "zero") return this.unsupported("结果进入边界分类", `结果分类为 ${coFloatKindLabel(finalInfo.kind)}，第一版不展开该边界路径。`);
-    this.lastSummary = `${a} ${op === "sub" ? "-" : "+"} ${b} = ${final}`;
+    const bv = Math.fround(b);
+    const aBits = coFloatBitsFromNumber(av);
+    const bBits = coFloatBitsFromNumber(bv);
+    const trace = coFloat32AddTrace(aBits, bBits, op);
+    const operator = op === "sub" ? "−" : "+";
+    const diff = Math.abs(trace.aExponent - trace.bExponent);
+    const finalText = trace.resultInfo.valueText;
+    this.lastSummary = `${trace.aInfo.valueText} ${operator} ${trace.sourceBInfo.valueText} = ${finalText}`;
     return [
-      demoStep("拆分", "拆分两个单精度操作数", `甲存储为 ${coHex32(aInfo.bits)}，乙${op === "sub" ? " 取相反数后" : ""} 存储为 ${coHex32(bInfo.bits)}。`, "浮点加减先比较阶码。", conceptVisual([
-        { title: "甲", text: `${av}`, meta: `阶码=${aInfo.unbiased}，尾数=十六进制 ${aInfo.mantissaInt.toString(16)}`, kind: "active" },
-        { title: op === "sub" ? "乙的相反数" : "乙", text: `${bv}`, meta: `阶码=${bInfo.unbiased}，尾数=十六进制 ${bInfo.mantissaInt.toString(16)}`, kind: "path" },
-      ])),
-      demoStep("对阶", "小阶向大阶对齐", `阶码差为 ${diff}，小阶尾数右移 ${diff} 位，才能和大阶尾数相加减。`, "对阶会丢失低位信息，舍入误差由此出现。", conceptVisual([
-        { title: "大阶", text: `阶码=${left.unbiased}`, meta: `尾数=十六进制 ${left.mantissaInt.toString(16)}`, kind: "good" },
-        { title: "小阶右移", text: `右移 ${diff} 位`, meta: `尾数=十六进制 ${shifted.toString(16)}`, kind: "path" },
-      ])),
-      demoStep("尾数", sameSign ? "尾数相加" : "尾数相减", sameSign ? "两个操作数符号相同，对齐后的尾数相加。" : "两个操作数符号不同，对齐后的尾数相减，结果符号取绝对值较大的一方。", "尾数运算后可能需要规格化。", conceptVisual([
-        { title: "未规格化尾数", text: `十六进制 ${rawMantissa.toString(16)}`, meta: rawSign ? "负" : "正", kind: "active" },
-        { title: "未规格化阶码", text: `${rawExponent}`, meta: "最终舍入前", kind: "path" },
-      ])),
-      demoStep("规格化", "规格化并舍入到单精度", `规格化后交给单精度格式舍入，最终结果为 ${final}，位模式为 ${coHex32(finalInfo.bits)}。`, "最终以硬件舍入模式写回 32 位浮点寄存器。", coFloatVisual(finalInfo, [{ label: "结果", value: final }, { label: "位模式", value: coHex32(finalInfo.bits) }])),
+      demoStep("1 · 对阶", "比较有效阶码，小阶尾数右移", `两个输入已先写成 binary32。对阶有效阶码差 ΔE_eff=${diff}，小阶尾数右移并保留 G/R/S。零没有真实阶码，运算时约定按 −126 对齐。`, `ΔE_eff = |E_eff,A − E_eff,B| = ${diff}。`, coFloatAddVisual(trace, 0)),
+      demoStep("2 · 尾数加减", trace.aInfo.sign === trace.bInfo.sign ? "同号尾数相加" : "异号尾数相减", trace.aInfo.sign === trace.bInfo.sign ? "对阶后符号相同，两个有效尾数直接相加。" : "对阶后符号不同，用绝对值较大的尾数减去较小尾数，结果符号取较大数符号。", "符号相同做加法，符号不同做减法。", coFloatAddVisual(trace, 1)),
+      demoStep("3 · 规格化", "移动尾数，同时反向补偿阶码", trace.exactMagnitude === 0n ? "尾数完全抵消，结果规格化为 0。" : trace.exactExponent < CO_FLOAT_MIN_EXPONENT ? `阶码停在 ${CO_FLOAT_MIN_EXPONENT}，尾数保持 0.x，结果进入非规格化区。` : `规格化后的真实阶码为 ${trace.normalizedExponent}，尾数调整为 1.x。`, "尾数右移一位则阶码 +1；尾数左移一位则阶码 −1。", coFloatAddVisual(trace, 2)),
+      demoStep("4 · 舍入", "读取 G / R / S，按 RNE 决定是否进位", trace.rounding.increment ? "保护位为 1，且后续仍有 1 或保留位为奇数，因此尾数加 1。" : trace.rounding.inexact ? "存在被移出的低位，但它们不足以让保留尾数进位。" : trace.overflow ? "G、R、S 全为 0，尾数无需进位；下一步仍要检查阶码范围。" : "G、R、S 全为 0，尾数无需舍入。", "RNE 进位 = G ∧ (R ∨ S ∨ LSB)。", coFloatAddVisual(trace, 3)),
+      demoStep("5 · 溢出判断", trace.overflow ? "阶码上溢，写回同号无穷大" : "检查边界并写回 S / E / F", trace.overflow ? `舍入后的真实阶码 ${trace.roundedExponent} 超过 ${CO_FLOAT_MAX_EXPONENT}，结果写为 ${finalText}。` : `最终分类为${coFloatKindLabel(trace.resultInfo.kind)}，写回 ${coHex32(trace.resultBits)}，十进制结果为 ${finalText}。`, "上溢：真实阶码 > 127；下溢：结果微小且不精确。", coFloatAddVisual(trace, 4)),
     ];
   }
 }
@@ -5443,19 +5716,20 @@ const MODULES = [
     domain: "co",
     category: "数据表示与运算",
     title: "IEEE 754 单精度表示",
-    short: "binary32、符号位、阶码、尾数",
-    intro: "把十进制数编码为 IEEE 754 binary32，或从 8 位十六进制编码反解 1 位符号、8 位阶码和 23 位尾数。",
-    knowledgeTitle: "binary32：1 + 8 + 23",
-    knowledgeText: "先拆字段，再判断阶码分类，最后还原真实阶码与有效尾数。",
-    knowledgePoints: ["S 决定符号，E 保存偏置阶码，F 保存尾数小数部分。", "E 全 0 或全 1 时先分类，不能直接套规格化公式。"],
+    short: "1 / 8 / 23 位、特殊值、分类公式",
+    intro: "把十进制数编码为 IEEE 754 binary32，也可以直接查看 ±0、非规格化数、±∞ 和 NaN 的 32 位表示。",
+    knowledgeTitle: "先拆 S / E / F，再判特殊值",
+    knowledgeText: "binary32 固定为 1 位符号、8 位阶码、23 位尾数；阶码全 0 或全 1 时必须先分类。",
+    knowledgePoints: ["E=0 时由 F 区分 ±0 与非规格化数。", "E=255 时由 F 区分 ±∞ 与 NaN。"],
     lab: labs.coFloat,
     controls: renderCoFloatControls,
     legendItems: [],
-    notes: ["单精度由 1 位符号位、8 位阶码、23 位尾数字段组成。", "规格化数的真实阶码等于存储阶码减去 127。", "阶码全 0 或全 1 是边界分类，需要先分类再套公式。"],
+    notes: ["规格化数有隐藏位 1；非规格化数的隐藏位为 0。", "非规格化数的有效阶码固定按 -126 解释。", "NaN 的符号位不表示数值正负，F 携带状态/载荷且不参与实数计算。"],
     cases: [
       { title: "编码 3.1415926", desc: "十进制到单精度", run: () => labs.coFloat.runEncode(3.1415926) },
-      { title: "解码 40490FDB", desc: "接近 π", run: () => labs.coFloat.runDecode("40490FDB") },
-      { title: "解码 C1200000", desc: "负数编码", run: () => labs.coFloat.runDecode("C1200000") },
+      { title: "解码 80000000", desc: "观察 -0", run: () => labs.coFloat.runDecode("80000000") },
+      { title: "解码 7F800000", desc: "观察 +∞", run: () => labs.coFloat.runDecode("7F800000") },
+      { title: "解码 7FC00000", desc: "观察 NaN", run: () => labs.coFloat.runDecode("7FC00000") },
     ],
   },
   {
@@ -5463,16 +5737,18 @@ const MODULES = [
     domain: "co",
     category: "数据表示与运算",
     title: "浮点加减过程",
-    short: "对阶、尾数运算、规格化、舍入",
-    intro: "第一版演示有限规格化单精度数的主路径：先拆字段，再对阶，随后做尾数加减、规格化和最终舍入。",
+    short: "对阶、尾数加减、规格化、舍入、溢出",
+    intro: "把两个输入先量化为 binary32，再逐步展示对阶、尾数加减、尾数规格化、RNE 舍入和溢出判断。",
     lab: labs.coFloatAdd,
     controls: renderCoFloatAddControls,
     legendItems: [],
-    notes: ["浮点加减先对阶，小阶尾数右移到大阶。", "对阶右移可能丢失低位，这是舍入误差的重要来源。", "尾数运算后必须规格化，最后再写回固定 32 位格式。"],
+    notes: ["对阶右移的低位进入 G、R、S，不能直接丢弃。", "RNE 表示就近舍入，恰好在中间时让最低保留位变成偶数。", "舍入后真实阶码超过 127 才判为上溢并写回无穷大。"],
     cases: [
-      { title: "1.5 + 0.25", desc: "同号加法主路径", run: () => labs.coFloatAdd.run(1.5, 0.25, "add") },
-      { title: "9.75 - 2.5", desc: "减法与尾数相减", run: () => labs.coFloatAdd.run(9.75, 2.5, "sub") },
-      { title: "1.0 + 0.1", desc: "观察单精度舍入", run: () => labs.coFloatAdd.run(1.0, 0.1, "add") },
+      { title: "1.5 + 0.25", desc: "普通对阶", run: () => labs.coFloatAdd.run(1.5, 0.25, "add") },
+      { title: "1.5 + 1.5", desc: "右移规格化", run: () => labs.coFloatAdd.run(1.5, 1.5, "add") },
+      { title: "1.5 - 1.25", desc: "左移规格化", run: () => labs.coFloatAdd.run(1.5, 1.25, "sub") },
+      { title: "1 + 2⁻²⁴", desc: "RNE 中间值取偶数", run: () => labs.coFloatAdd.run(1, 2 ** -24, "add") },
+      { title: "最大有限数 + 自身", desc: "观察阶码上溢", run: () => labs.coFloatAdd.run(coFloatFromBits(0x7f7fffff), coFloatFromBits(0x7f7fffff), "add") },
     ],
   },
 ];
@@ -5892,47 +6168,79 @@ function renderCoMultiplierControls() {
   });
 }
 
+function coReadFiniteFloat(selector, label) {
+  const input = document.querySelector(selector);
+  const raw = String(input.value).trim();
+  if (!raw) throw new Error(`请输入${label}。 `);
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`${label}必须是有限十进制数。 `);
+  return value;
+}
+
 function renderCoFloatControls() {
   els.controlArea.innerHTML = `
-    <section class="block">
+    <form id="coFloatEncodeForm" class="block">
       <h3>十进制 → binary32</h3>
-      <p>把输入值存入 32 位单精度格式，观察舍入后的十六进制编码与字段。</p>
+      <p>把输入值存入 32 位单精度格式，观察实际存储值、完整位串和分类。</p>
       <label class="co-float-input-label" for="coFloatValue">十进制数</label>
       <div class="input-row"><input id="coFloatValue" type="number" step="any" value="3.1415926"><button id="coFloatEncode" class="primary-btn">开始编码</button></div>
-    </section>
-    <details class="block co-float-decode-control">
-      <summary>已有十六进制编码？</summary>
-      <h3>十六进制 → 十进制</h3>
-      <p>输入 8 位十六进制编码，按 IEEE 754 字段反解，例如 40490FDB。</p>
-      <label class="co-float-input-label" for="coFloatHex">8 位十六进制编码</label>
-      <div class="input-row"><input id="coFloatHex" value="40490FDB" inputmode="text" maxlength="8"><button id="coFloatDecode" class="mini-btn">开始解码</button></div>
-    </details>`;
-  document.querySelector("#coFloatEncode").addEventListener("click", () => {
+    </form>
+    <form id="coFloatDecodeForm" class="block">
+      <h3>特殊值一键查看</h3>
+      <p>特殊值不能套普通公式。点击后直接观察 E、F 条件与 32 位表示。</p>
+      <div class="co-float-special-grid" role="group" aria-label="IEEE 754 特殊值">
+        <button type="button" data-float-special-hex="00000000"><strong>+0</strong><span>00000000</span></button>
+        <button type="button" data-float-special-hex="80000000"><strong>−0</strong><span>80000000</span></button>
+        <button type="button" data-float-special-hex="00000001"><strong>最小非规格化数</strong><span>00000001</span></button>
+        <button type="button" data-float-special-hex="7F800000"><strong>+∞</strong><span>7F800000</span></button>
+        <button type="button" data-float-special-hex="FF800000"><strong>−∞</strong><span>FF800000</span></button>
+        <button type="button" data-float-special-hex="7FC00000"><strong>NaN</strong><span>7FC00000</span></button>
+      </div>
+      <label class="co-float-input-label" for="coFloatHex">自定义 8 位十六进制编码</label>
+      <div class="input-row"><input id="coFloatHex" value="40490FDB" inputmode="text" maxlength="10" pattern="(0[xX])?[0-9A-Fa-f]{8}" spellcheck="false" autocomplete="off" aria-invalid="false"><button id="coFloatDecode" class="mini-btn">开始解码</button></div>
+    </form>`;
+  document.querySelector("#coFloatEncodeForm").addEventListener("submit", (event) => {
+    event.preventDefault();
     try {
-      const value = Number(document.querySelector("#coFloatValue").value);
-      if (!Number.isFinite(value)) throw new Error("请输入有限十进制数。 ");
+      const value = coReadFiniteFloat("#coFloatValue", "十进制数");
       useLabSteps(labs.coFloat.runEncode(value));
     } catch (error) { showToast(error.message); }
   });
-  document.querySelector("#coFloatDecode").addEventListener("click", () => {
+  document.querySelector("#coFloatDecodeForm").addEventListener("submit", (event) => {
+    event.preventDefault();
     try { useLabSteps(labs.coFloat.runDecode(document.querySelector("#coFloatHex").value)); } catch (error) { showToast(error.message); }
+  });
+  document.querySelector("#coFloatHex").addEventListener("input", (event) => {
+    event.currentTarget.setAttribute("aria-invalid", String(!event.currentTarget.checkValidity()));
+  });
+  document.querySelectorAll("[data-float-special-hex]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const hex = button.dataset.floatSpecialHex;
+      const input = document.querySelector("#coFloatHex");
+      input.value = hex;
+      input.setAttribute("aria-invalid", "false");
+      useLabSteps(labs.coFloat.runDecode(hex));
+    });
   });
 }
 
 function renderCoFloatAddControls() {
   els.controlArea.innerHTML = `
-    <section class="block">
+    <form id="coFaddForm" class="block">
       <h3>单精度浮点加减</h3>
-      <p>第一版只演示有限规格化单精度数。若输入 0、非规格化数或无穷值，会给出边界提示。</p>
-      <div class="input-row"><input id="coFaddA" type="number" step="any" value="1.5"><input id="coFaddB" type="number" step="any" value="0.25"></div>
-      <div class="select-row"><select id="coFaddOp"><option value="add">甲加乙</option><option value="sub">甲减乙</option></select></div>
+      <p>支持有限 binary32，包括 0 和非规格化数；运算固定采用 RNE 舍入。</p>
+      <div class="co-float-operand-inputs">
+        <label for="coFaddA"><span>操作数 A</span><input id="coFaddA" type="number" step="any" value="1.5"></label>
+        <label for="coFaddB"><span>操作数 B</span><input id="coFaddB" type="number" step="any" value="0.25"></label>
+      </div>
+      <label class="co-float-select-label" for="coFaddOp"><span>运算</span><select id="coFaddOp"><option value="add">A + B</option><option value="sub">A − B</option></select></label>
       <div class="button-row"><button id="coFaddRun" class="primary-btn">开始浮点运算</button></div>
-    </section>`;
-  document.querySelector("#coFaddRun").addEventListener("click", () => {
+    </form>`;
+  document.querySelector("#coFaddForm").addEventListener("submit", (event) => {
+    event.preventDefault();
     try {
-      const a = Number(document.querySelector("#coFaddA").value);
-      const b = Number(document.querySelector("#coFaddB").value);
-      if (!Number.isFinite(a) || !Number.isFinite(b)) throw new Error("请输入有限十进制数。 ");
+      const a = coReadFiniteFloat("#coFaddA", "操作数 A");
+      const b = coReadFiniteFloat("#coFaddB", "操作数 B");
       useLabSteps(labs.coFloatAdd.run(a, b, document.querySelector("#coFaddOp").value));
     } catch (error) { showToast(error.message); }
   });
@@ -5976,7 +6284,8 @@ function selectModule(moduleId) {
   document.body.classList.toggle("co-hardware-mode", module.id === "co-hardware-flow");
   document.body.classList.toggle("co-performance-mode", module.id === "co-performance");
   document.body.classList.toggle("co-radix-mode", module.id === "co-radix");
-  document.body.classList.toggle("co-float-mode", module.id === "co-float");
+  document.body.classList.toggle("co-float-mode", module.id === "co-float" || module.id === "co-float-add");
+  document.body.classList.toggle("co-float-add-mode", module.id === "co-float-add");
   document.body.classList.toggle("co-basic-arithmetic-mode", module.id === "co-complement");
   document.body.classList.toggle("co-arithmetic-mode", module.id === "co-adder" || module.id === "co-multiplier");
   const compactWorkbench = module.id.startsWith("sort-") || module.compactWorkbench;

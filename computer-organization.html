@@ -95,14 +95,14 @@
             </a>
             <a class="protocol-row" href="interactive-lab.html?module=co-float" role="listitem">
               <span class="protocol-id">实验五</span>
-              <span class="protocol-main"><strong>IEEE 754 单精度表示</strong><em>目标：把 binary32 拆成符号、阶码和尾数，解释为什么小数不一定能精确表示。</em><ol class="protocol-steps"><li>输入一个十进制小数，转成 32 位单精度位串。</li><li>按 1 / 8 / 23 位拆出符号、阶码和尾数字段。</li><li>用偏置值还原真实阶码，观察存储值和输入值的差异。</li></ol></span>
-              <span class="protocol-metric">S / E / F</span>
+              <span class="protocol-main"><strong>IEEE 754 单精度表示</strong><em>目标：看懂 binary32 的 1 / 8 / 23 位结构，以及 ±0、非规格化数、±∞、NaN 的编码。</em><ol class="protocol-steps"><li>把十进制数编码为 32 位单精度位串。</li><li>先看阶码 E，再看尾数字段 F，判定普通数或特殊值。</li><li>按当前分类还原公式，并观察输入值与实际存储值的差异。</li></ol></span>
+              <span class="protocol-metric">S / E / F / 特殊值</span>
               <span class="protocol-action">进入实验</span>
             </a>
             <a class="protocol-row" href="interactive-lab.html?module=co-float-add" role="listitem">
               <span class="protocol-id">实验六</span>
-              <span class="protocol-main"><strong>浮点加减过程</strong><em>目标：演示浮点加减不是直接相加，而是先对阶，再运算尾数。</em><ol class="protocol-steps"><li>拆开两个单精度数，比较阶码大小。</li><li>把小阶的尾数右移，对齐到大阶。</li><li>执行尾数加减，再规格化和舍入，得到最终位串。</li></ol></span>
-              <span class="protocol-metric">阶码 / 尾数</span>
+              <span class="protocol-main"><strong>浮点加减过程</strong><em>目标：完整观察单精度加减从输入位串到最终写回的五个阶段。</em><ol class="protocol-steps"><li>对阶：小阶尾数右移，移出位进入 G/R/S。</li><li>按符号执行尾数加法或减法。</li><li>移动尾数并反向补偿阶码，完成规格化。</li><li>按 RNE 读取 G/R/S 并决定是否进位。</li><li>判断阶码上溢、微小结果和最终 S/E/F。</li></ol></span>
+              <span class="protocol-metric">对阶 / GRS / 溢出</span>
               <span class="protocol-action">进入实验</span>
             </a>
           </div>
