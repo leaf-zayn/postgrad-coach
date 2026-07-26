@@ -1,3 +1,18 @@
+const CO_ARITHMETIC_WIDTH = 4;
+
+const CO_ARITHMETIC = {
+  min: 0,
+  width: CO_ARITHMETIC_WIDTH,
+  max: (2 ** CO_ARITHMETIC_WIDTH) - 1,
+  productWidth: CO_ARITHMETIC_WIDTH * 2,
+};
+
+const CO_SIMPLE_OPERATIONS = {
+  add: { symbol: "+", label: "补码加法", shortLabel: "加法", inputA: "被加数 A", inputB: "加数 B", defaults: [3, 2], signed: true, action: "生成加法算式" },
+  sub: { symbol: "−", label: "补码减法", shortLabel: "减法", inputA: "被减数 A", inputB: "减数 B", defaults: [3, 5], signed: true, action: "生成减法算式" },
+  mul: { symbol: "×", label: "二进制乘法", shortLabel: "乘法", inputA: "被乘数", inputB: "乘数", defaults: [5, 3], signed: false, action: "生成乘法算式" },
+};
+
 const CONFIG = {
   speedDelay: { 1: 1400, 2: 1050, 3: 760, 4: 500, 5: 320 },
   speedLabels: { 1: "0.6×", 2: "0.8×", 3: "1×", 4: "1.5×", 5: "2×" },
@@ -908,31 +923,79 @@ function coPerformanceFormatFlops(value) {
   return `${coPerformanceNumber(value / 1e6)} MFLOPS`;
 }
 
-function coPerformanceRequestVisual(metrics) {
-  const rows = CO_PERFORMANCE_REQUESTS.map((request) => {
-    const waitMs = request.startMs - request.arrivalMs;
-    const serviceMs = request.finishMs - request.startMs;
-    const responseMs = request.finishMs - request.arrivalMs;
-    const style = `--arrival:${(request.arrivalMs / CO_PERFORMANCE_WINDOW_MS) * 100}%;--wait:${(waitMs / CO_PERFORMANCE_WINDOW_MS) * 100}%;--service:${(serviceMs / CO_PERFORMANCE_WINDOW_MS) * 100}%;`;
-    return `<div class="co-perf-request-row"><strong>${escapeHtml(request.label)}</strong><div class="co-perf-request-track" style="${style}" aria-label="${escapeHtml(`${request.label}：到达 ${request.arrivalMs} ms，完成 ${request.finishMs} ms，响应 ${responseMs} ms`)}"><span class="co-perf-arrival"></span><span class="co-perf-wait"></span><span class="co-perf-service"></span></div><span class="co-perf-request-meta">到达 ${request.arrivalMs} ms · 完成 ${request.finishMs} ms · 响应 ${responseMs} ms</span></div>`;
+function coPerformanceLesson() {
+  const baseline = coPerformanceMetrics(CO_PERFORMANCE_CASES[0]);
+  const comparisonRows = CO_PERFORMANCE_CASES.map((item) => {
+    const metrics = coPerformanceMetrics(item);
+    return `<tr><th scope="row">${escapeHtml(item.label)}</th><td>${metrics.instructionCount}</td><td>${coPerformanceNumber(metrics.averageCpi)}</td><td>${coPerformanceNumber(metrics.frequencyGHz)} GHz</td><td>${coPerformanceFormatTimeNs(metrics.executionTimeNs)}</td><td>${coPerformanceNumber(metrics.mips)} MIPS</td></tr>`;
   }).join("");
-  return `<div class="co-visual co-perf-visual"><div class="co-visual-title"><strong>系统层：请求的等待与完成</strong><span>3 个请求 / ${CO_PERFORMANCE_WINDOW_MS} ms</span></div>${coMetrics([{ label: "吞吐量", value: `${coPerformanceNumber(metrics.throughput)} 请求/秒` }, { label: "平均响应", value: `${coPerformanceNumber(metrics.averageResponseMs)} ms` }, { label: "最长响应", value: `${metrics.maxResponseMs} ms` }])}<section class="co-perf-request-board"><header><span>到达</span><span>排队等待</span><span>正在处理</span><span>完成</span></header><div class="co-perf-request-scale"><span>0 ms</span><span>100 ms</span><span>200 ms</span><span>300 ms</span><span>${CO_PERFORMANCE_WINDOW_MS} ms</span></div>${rows}<p>同一段时间内完成的请求数决定吞吐量；每个请求从到达到完成的等待时长，才是它自己的响应时间。</p></section></div>`;
-}
+  const requestRows = CO_PERFORMANCE_REQUESTS.map((request) => {
+    const responseMs = request.finishMs - request.arrivalMs;
+    return `<tr><th scope="row">${escapeHtml(request.label)}</th><td>${request.arrivalMs} ms</td><td>${request.finishMs} ms</td><td>${responseMs} ms</td></tr>`;
+  }).join("");
 
-function coPerformanceCpuVisual(metrics, focus, showUnits = false) {
-  const activeTickCount = focus === "clock" ? 1 : focus === "cpi" ? 6 : CO_PERFORMANCE_CLOCK_TICKS;
-  const ticks = Array.from({ length: CO_PERFORMANCE_CLOCK_TICKS }, (_, index) => `<span class="co-perf-clock-tick ${index < activeTickCount ? "is-active" : ""}">${index + 1}</span>`).join("");
-  const focusClass = `is-${focus}`;
-  const unitBoard = showUnits
-    ? `<section class="co-perf-unit-board"><div><span>MIPS</span><strong>${coPerformanceNumber(metrics.mips)} MIPS</strong><p>每秒执行 ${coPerformanceNumber(metrics.mips)} × 10^6 条指令。不同指令集之间，不能只用 MIPS 下结论。</p></div><div><span>FLOPS</span><strong>${coPerformanceFormatFlops(metrics.floatingOpsPerSecond)}</strong><p>假设浮点任务每秒完成 1 × 10^9 次浮点运算。它只描述浮点运算吞吐。</p></div></section>`
-    : "";
-  const metricsHtml = coMetrics([
-    { label: "主频 f", value: `${coPerformanceNumber(metrics.frequencyGHz)} GHz` },
-    { label: "周期 T", value: `${coPerformanceNumber(metrics.clockPeriodNs)} ns` },
-    { label: "平均 CPI", value: coPerformanceNumber(metrics.averageCpi) },
-    { label: "CPU 时间", value: coPerformanceFormatTimeNs(metrics.executionTimeNs) },
-  ]);
-  return `<div class="co-visual co-perf-visual"><div class="co-visual-title"><strong>CPU 层：程序 P 的执行代价</strong><span>${escapeHtml(metrics.caseLabel)}</span></div>${metricsHtml}<section class="co-perf-cpu-board ${focusClass}"><div class="co-perf-cpu-chain"><div><span>程序 P</span><strong>${metrics.instructionCount} 条指令</strong><small>IC</small></div><i aria-hidden="true">×</i><div><span>平均 CPI</span><strong>${coPerformanceNumber(metrics.averageCpi)} 拍/条</strong><small>每条指令平均占用</small></div><i aria-hidden="true">=</i><div><span>总时钟周期</span><strong>${coPerformanceNumber(metrics.totalCycles)} 拍</strong><small>IC × CPI</small></div></div><section class="co-perf-clock-board"><header><span>主频 ${coPerformanceNumber(metrics.frequencyGHz)} GHz</span><strong>1 拍 = ${coPerformanceNumber(metrics.clockPeriodNs)} ns</strong></header><div class="co-perf-clock-rail">${ticks}<em>… 共 ${coPerformanceNumber(metrics.totalCycles)} 拍</em></div></section><div class="co-perf-derived"><div><span>IPS</span><strong>${coPerformanceFormatIps(metrics.ips)}</strong><small>每秒执行多少条指令</small></div><div><span>CPU 执行时间</span><strong>${coPerformanceFormatTimeNs(metrics.executionTimeNs)}</strong><small>${coPerformanceNumber(metrics.totalCycles)} 拍 × ${coPerformanceNumber(metrics.clockPeriodNs)} ns</small></div></div>${unitBoard}</section></div>`;
+  return `<article class="co-performance-lesson" aria-label="计算机性能指标讲解">
+    <nav class="co-performance-outline" aria-label="本页概念路线">
+      <strong>概念路线</strong>
+      <a href="#performanceCpuTitle"><span>CPU 执行时间</span><small>IC · CPI · 主频</small></a>
+      <a href="#performanceCompareTitle"><span>三个对照例子</span><small>每次只改一个量</small></a>
+      <a href="#performanceRateTitle"><span>IPS 与 MIPS</span><small>指令执行速率</small></a>
+      <a href="#performanceSystemTitle"><span>吞吐与响应</span><small>整个系统的表现</small></a>
+      <a href="#performanceFlopsTitle"><span>FLOPS</span><small>浮点任务吞吐</small></a>
+      <p><span>核心公式</span><code>CPU 时间 = IC × CPI / f</code></p>
+    </nav>
+
+    <div class="co-performance-content">
+      <section class="co-performance-opening">
+        <p class="co-performance-kicker">统一示例：程序 P</p>
+        <h2>一个程序需要运行多长时间？</h2>
+        <p>先只看 CPU。程序 P 有 <strong>${baseline.instructionCount} 条指令</strong>，平均每条指令要 <strong>${coPerformanceNumber(baseline.averageCpi)} 拍</strong>，CPU 主频为 <strong>${coPerformanceNumber(baseline.frequencyGHz)} GHz</strong>。</p>
+        <dl class="co-performance-givens">
+          <div><dt>IC</dt><dd>${baseline.instructionCount} 条</dd><small>程序包含多少条指令</small></div>
+          <div><dt>平均 CPI</dt><dd>${coPerformanceNumber(baseline.averageCpi)} 拍/条</dd><small>每条指令平均占几拍</small></div>
+          <div><dt>主频 f</dt><dd>${coPerformanceNumber(baseline.frequencyGHz)} GHz</dd><small>每秒产生多少个时钟周期</small></div>
+        </dl>
+      </section>
+
+      <section class="co-performance-section co-performance-derivation-section" aria-labelledby="performanceCpuTitle">
+        <div class="co-performance-section-heading"><span>CPU 口径</span><h3 id="performanceCpuTitle">按顺序推导 CPU 执行时间</h3></div>
+        <ol class="co-performance-derivation">
+          <li><span>1</span><div><strong>主频先变成时钟周期</strong><p>${coPerformanceNumber(baseline.frequencyGHz)} GHz 表示每秒 ${coPerformanceNumber(baseline.frequencyGHz)} × 10<sup>9</sup> 拍。</p><code>T = 1 / f = ${coPerformanceNumber(baseline.clockPeriodNs)} ns/拍</code></div></li>
+          <li><span>2</span><div><strong>IC 和 CPI 决定总共要几拍</strong><p>IC 只看程序有多少条指令；CPI 看每条指令平均占几拍。</p><code>总周期 = IC × CPI = ${baseline.instructionCount} × ${coPerformanceNumber(baseline.averageCpi)} = ${baseline.totalCycles} 拍</code></div></li>
+          <li><span>3</span><div><strong>总周期乘每拍时间</strong><p>这是 CPU 真正执行程序所花的时间，不包含排队和 I/O 等待。</p><code>CPU 时间 = IC × CPI / f = ${coPerformanceFormatTimeNs(baseline.executionTimeNs)}</code></div></li>
+        </ol>
+        <aside class="co-performance-answer"><span>本例结论</span><strong>程序 P 的 CPU 执行时间是 ${coPerformanceFormatTimeNs(baseline.executionTimeNs)}</strong><p><code>IC × CPI</code> 得到总周期，再除以主频得到 CPU 时间。</p></aside>
+      </section>
+
+      <section class="co-performance-section" aria-labelledby="performanceCompareTitle">
+        <div class="co-performance-section-heading"><span>对照实验</span><h3 id="performanceCompareTitle">每次只改一个量</h3></div>
+        <div class="co-performance-table-wrap"><table class="co-performance-table"><thead><tr><th>情况</th><th>IC</th><th>CPI</th><th>主频</th><th>CPU 时间</th><th>指令速率</th></tr></thead><tbody>${comparisonRows}</tbody></table></div>
+        <ul class="co-performance-observations"><li><strong>主频翻倍</strong><span>每拍时间减半，程序时间从 ${coPerformanceFormatTimeNs(baseline.executionTimeNs)} 变成 100 ns。</span></li><li><strong>CPI 降低</strong><span>总周期减半，程序时间同样变成 100 ns。</span></li><li><strong>指令数减半</strong><span>程序更快结束，但同一台机器的 IPS 不会因此变大。</span></li></ul>
+      </section>
+
+      <section class="co-performance-section co-performance-rate-section" aria-labelledby="performanceRateTitle">
+        <div class="co-performance-section-heading"><span>指令速率</span><h3 id="performanceRateTitle">IPS 与 MIPS 是同一指标的两种写法</h3></div>
+        <div class="co-performance-rate-grid"><div><span>IPS</span><strong>${coPerformanceFormatIps(baseline.ips)}</strong><p><code>IPS = f / CPI</code>，表示每秒执行多少条指令。</p></div><div><span>MIPS</span><strong>${coPerformanceNumber(baseline.mips)} MIPS</strong><p><code>1 MIPS = 10<sup>6</sup> 条/秒</code>，只是把 IPS 换成百万条为单位。</p></div></div>
+        <p class="co-performance-caution"><strong>注意：</strong>MIPS 不能直接比较不同指令集或不同程序，因为“一条指令”完成的工作量可能不同。</p>
+      </section>
+
+      <section class="co-performance-section co-performance-system-section" aria-labelledby="performanceSystemTitle">
+        <div class="co-performance-section-heading"><span>系统口径</span><h3 id="performanceSystemTitle">用三个请求理解吞吐量和响应时间</h3></div>
+        <p>这里不再只看 CPU，而是看请求从到达到完成的全过程。</p>
+        <div class="co-performance-table-wrap"><table class="co-performance-table co-performance-request-table"><thead><tr><th>请求</th><th>到达时刻</th><th>完成时刻</th><th>响应时间</th></tr></thead><tbody>${requestRows}</tbody></table></div>
+        <div class="co-performance-system-result"><div><span>吞吐量</span><strong>${coPerformanceNumber(baseline.throughput)} 请求/秒</strong><p><code>3 个请求 ÷ ${coPerformanceNumber(CO_PERFORMANCE_WINDOW_MS / 1000)} 秒</code></p></div><div><span>平均响应时间</span><strong>${coPerformanceNumber(baseline.averageResponseMs)} ms</strong><p><code>(120 + 140 + 160) ÷ 3</code></p></div></div>
+        <p class="co-performance-caution"><strong>注意：</strong>响应时间包含排队、CPU、内存和 I/O 等等待，不等于上面算出的 CPU 执行时间。</p>
+      </section>
+
+      <section class="co-performance-section co-performance-flops-section" aria-labelledby="performanceFlopsTitle">
+        <div class="co-performance-section-heading"><span>浮点任务</span><h3 id="performanceFlopsTitle">FLOPS 只统计浮点运算</h3></div>
+        <div class="co-performance-flops-example"><span>1 秒完成 1 × 10<sup>9</sup> 次浮点运算</span><b>=</b><strong>${coPerformanceFormatFlops(baseline.floatingOpsPerSecond)}</strong></div>
+        <p>FLOPS 衡量浮点运算次数，不是指令条数。它适合描述科学计算、图形和 AI 等浮点任务，不能与 MIPS 直接换算。</p>
+      </section>
+
+      <footer class="co-performance-summary"><strong>把概念串起来</strong><p><code>IC × CPI</code> 决定程序要走几拍，<code>f</code> 决定每拍多快，因此得到 CPU 执行时间；<code>f / CPI</code> 得到 IPS，再换算为 MIPS。吞吐量和响应时间描述整个系统，FLOPS 则只看浮点运算。</p></footer>
+    </div>
+  </article>`;
 }
 
 function coFlagMetrics(resultSigned, resultUnsigned, width, flags = {}) {
@@ -974,6 +1037,196 @@ function coAdderVisual(title, aBits, bBits, trace, metrics, activeLsb = -1) {
     coBitRow("操作数乙", bBits, "实际进入加法器的操作数", states),
     coBitRow("结果", trace.resultBits, "低位逐列相加后的结果", states),
   ], metrics, `最高位进位输出 = ${trace.carryOut}`);
+}
+
+function coCircuitBits(bits, { activeLsb = -1, goodLsbs = [] } = {}) {
+  const good = new Set(goodLsbs);
+  const width = String(bits).length;
+  return String(bits).split("").map((bit, index) => {
+    const lsb = width - 1 - index;
+    const state = lsb === activeLsb ? "is-active" : good.has(lsb) ? "is-good" : "";
+    return `<span class="co-circuit-bit ${state}"><i>${lsb}</i><b>${escapeHtml(bit)}</b></span>`;
+  }).join("");
+}
+
+function coCircuitRegister(label, bits, caption, options = {}) {
+  const state = options.state ? ` ${options.state}` : "";
+  return `<section class="co-circuit-register${state}"><header><strong>${escapeHtml(label)}</strong><span>${escapeHtml(caption)}</span></header><div class="co-circuit-word" style="--circuit-bit-count:${String(bits).length}">${coCircuitBits(bits, options)}</div></section>`;
+}
+
+function coAdderDatapathVisual({ aBits, bBits, trace, sum, phase = "load", activeBit = -1 }) {
+  const width = aBits.length;
+  const computedBits = activeBit < 0 ? [] : Array.from({ length: activeBit + 1 }, (_, index) => index);
+  const allBits = Array.from({ length: width }, (_, index) => index);
+  const completedBits = phase === "write" ? allBits : computedBits;
+  const partialResult = trace.resultBits.split("").map((bit, index) => {
+    const lsb = width - 1 - index;
+    return completedBits.includes(lsb) ? bit : "·";
+  }).join("");
+  const resultCarry = phase === "write" ? trace.carryOut : "·";
+  const resultWord = `${resultCarry}${partialResult}`;
+  const phaseText = phase === "load"
+    ? "A、B 寄存器把操作数送到 ALU 输入端"
+    : phase === "write"
+      ? "ALU 输出写入结果寄存器"
+      : `ALU 内部正在传播第 ${activeBit} 位进位`;
+  const adders = [];
+  for (let bit = width - 1; bit >= 0; bit -= 1) {
+    const className = bit === activeBit ? "is-active" : completedBits.includes(bit) ? "is-good" : "";
+    const displayIndex = width - 1 - bit;
+    const ready = completedBits.includes(bit);
+    adders.push(`<section class="co-full-adder ${className}"><span>FA${bit}</span><strong>${ready ? `${aBits[displayIndex]} + ${bBits[displayIndex]} + ${trace.carries[bit]}` : "等待进位"}</strong><small>${ready ? `S${bit}=${trace.resultBits[displayIndex]} · C${bit + 1}=${trace.carries[bit + 1]}` : `A${bit} / B${bit} / C${bit}`}</small></section>`);
+    if (bit > 0) {
+      const carryReady = activeBit >= bit - 1 || phase === "write";
+      adders.push(`<span class="co-carry-link ${carryReady ? "is-good" : ""}"><b>←</b><small>C${bit}</small></span>`);
+    }
+  }
+  const inputState = phase === "load" ? "is-active" : "";
+  const aluState = phase === "propagate" ? "is-active" : phase === "write" ? "is-good" : "";
+  const resultState = phase === "write" ? "is-good" : "";
+  return `<div class="co-arithmetic-circuit co-adder-circuit">
+    <header class="co-circuit-head"><div><span>四位加法数据通路</span><strong>${escapeHtml(phaseText)}</strong></div><code>ADD · ${escapeHtml(`${Number.parseInt(aBits, 2)} + ${Number.parseInt(bBits, 2)} = ${sum}`)}</code></header>
+    <div class="co-circuit-status"><span>当前微操作</span><strong>${phase === "load" ? "A / B → ALU 输入锁存" : phase === "write" ? "ALU.OUT → C:S" : `FA${activeBit}：A${activeBit} + B${activeBit} + C${activeBit}`}</strong><em>${phase === "propagate" ? "组合传播，不是独立时钟拍" : "寄存器传送"}</em></div>
+    <div class="co-adder-input-bank">
+      ${coCircuitRegister("寄存器 A", aBits, "被加数", { activeLsb: activeBit, goodLsbs: completedBits, state: inputState })}
+      ${coCircuitRegister("寄存器 B", bBits, "加数", { activeLsb: activeBit, goodLsbs: completedBits, state: inputState })}
+    </div>
+    <div class="co-datapath-arrow ${phase !== "write" ? "is-active" : ""}"><b>↓</b><span>A、B 并行进入 ALU</span></div>
+    <section class="co-alu-unit ${aluState}">
+      <header><span>ALU</span><strong>4 位串行进位加法器</strong><code>C0 = 0</code></header>
+      <div class="co-adder-chain">${adders.join("")}</div>
+    </section>
+    <div class="co-datapath-arrow ${phase === "write" ? "is-active" : ""}"><b>↓</b><span>写回结果与最高位进位</span></div>
+    <div class="co-adder-result-bank">${coCircuitRegister("结果寄存器 C:S", resultWord, "C4 · S3 S2 S1 S0", { goodLsbs: phase === "write" ? Array.from({ length: width + 1 }, (_, index) => index) : completedBits, state: resultState })}</div>
+    <p class="co-circuit-note">FA0 的 C0 固定为 0，等价于半加器；FA1 到 FA3 接收低一位的进位，因此属于全加器。</p>
+  </div>`;
+}
+
+function coCombinedRegisterBits(carry, accumulator, mq, width) {
+  return `${carry}${coBitsOfUnsigned(BigInt(accumulator), width)}${coBitsOfUnsigned(BigInt(mq), width)}`;
+}
+
+function coMultiplierDatapathVisual({ phase, round, multiplicand, multiplier, accumulator, mq, carry, q0 = 0, accumulatorBefore = 0, addend = 0, aluSum = 0, shiftBefore = "", shiftAfter = "" }) {
+  const width = CO_ARITHMETIC.width;
+  const product = accumulator * (2 ** width) + mq;
+  const phaseText = phase === "init"
+    ? "装入 X 与 MQ，ACC、C 清零"
+    : phase === "alu"
+      ? `第 ${round} 轮：MQ0=${q0}，ALU 执行 ACC + ${q0 ? "X" : "0"}`
+      : phase === "shift"
+        ? `第 ${round} 轮：C:ACC:MQ 联合右移一位`
+        : "四轮结束，从 ACC:MQ 读取乘积";
+  const aluActive = phase === "alu";
+  const shiftActive = phase === "shift";
+  const finalState = phase === "final" ? "is-good" : "";
+  const mqOptions = { activeLsb: phase === "alu" ? 0 : -1, state: shiftActive ? "is-active" : finalState };
+  const accState = aluActive || shiftActive ? "is-active" : finalState;
+  const xState = aluActive && q0 ? "is-active" : "";
+  const aluFormula = phase === "alu"
+    ? `${coBitsOfUnsigned(BigInt(accumulatorBefore), width)} + ${coBitsOfUnsigned(BigInt(addend), width)} = ${coBitsOfUnsigned(BigInt(aluSum), width + 1)}`
+    : phase === "final"
+      ? `ACC:MQ = ${coCombinedRegisterBits(0, accumulator, mq, width).slice(1)}`
+      : phase === "shift"
+        ? "本轮 ALU 已完成，数据转入移位器"
+        : "等待 MQ0 控制信号";
+  const mqControlValue = phase === "alu" ? q0 : phase === "shift" ? "✓" : "—";
+  const mqControlText = phase === "alu"
+    ? q0 ? "ALU 加 X" : "ALU 加 0"
+    : phase === "shift"
+      ? "本轮判定完成"
+      : phase === "final"
+        ? "控制结束"
+        : "等待第一轮";
+  const writebackValue = phase === "alu"
+    ? `${carry}:${coBitsOfUnsigned(BigInt(accumulator), width)}`
+    : phase === "shift" && shiftBefore
+      ? `${shiftBefore[0]}:${shiftBefore.slice(1, width + 1)}`
+      : phase === "final"
+        ? "完成"
+        : "等待";
+  const shiftPanel = shiftBefore && shiftAfter
+    ? `<section class="co-joint-shift is-active"><header><span>移位器</span><strong>C : ACC : MQ 整体逻辑右移 1 位</strong></header><div class="co-shift-comparison"><div><span>移位前</span><div class="co-combined-word">${coCircuitBits(shiftBefore)}</div><small>C · ACC · MQ</small></div><b>→</b><div><span>移位后</span><div class="co-combined-word">${coCircuitBits(shiftAfter, { goodLsbs: Array.from({ length: shiftAfter.length }, (_, index) => index) })}</div><small>最高位补 0，ACC0 进入 MQ3</small></div></div></section>`
+    : `<section class="co-joint-shift ${phase === "final" ? "is-good" : ""}"><header><span>${phase === "final" ? "乘积" : "移位器"}</span><strong>${phase === "final" ? `ACC:MQ = ${product}` : "下一步对 C:ACC:MQ 联合右移"}</strong></header><div class="co-combined-word">${coCircuitBits(coCombinedRegisterBits(carry, accumulator, mq, width), { activeLsb: phase === "alu" ? 0 : -1 })}</div><p>${phase === "final" ? "最终乘积只读取 ACC 与 MQ，最左侧 C 不属于结果。" : "位组顺序：C | ACC3..0 | MQ3..0"}</p></section>`;
+  return `<div class="co-arithmetic-circuit co-multiplier-circuit">
+    <header class="co-circuit-head"><div><span>四位无符号乘法数据通路</span><strong>${escapeHtml(phaseText)}</strong></div><code>${escapeHtml(`${multiplicand} × ${multiplier}${phase === "final" ? ` = ${product}` : ""}`)}</code></header>
+    <div class="co-circuit-status"><span>当前控制</span><strong>${phase === "alu" ? `MQ0=${q0} → ${q0 ? "选择 X" : "选择常数 0"}` : phase === "shift" ? "SHIFT = 1" : phase === "final" ? "DONE = 1" : "LOAD = 1"}</strong><em>${phase === "alu" ? "ALU 加法" : phase === "shift" ? "联合移位" : "寄存器传送"}</em></div>
+    <div class="co-mul-register-bank">
+      ${coCircuitRegister("C", String(carry), "进位触发器", { state: accState })}
+      <span class="co-register-join ${shiftActive ? "is-active" : ""}"><b>→</b><small>C → ACC3</small></span>
+      ${coCircuitRegister("ACC", coBitsOfUnsigned(BigInt(accumulator), width), "乘积高位 / ALU 累加器", { state: accState })}
+      <span class="co-register-join ${shiftActive ? "is-active" : ""}"><b>→</b><small>ACC0 → MQ3</small></span>
+      ${coCircuitRegister("MQ", coBitsOfUnsigned(BigInt(mq), width), "乘数 / 乘积低位", mqOptions)}
+    </div>
+    <div class="co-mq-control ${aluActive ? "is-active" : ""}"><span>读取 MQ0</span><strong>${mqControlValue}</strong><b>↓</b><em>${mqControlText}</em></div>
+    <div class="co-mul-alu-path">
+      ${coCircuitRegister("X", coBitsOfUnsigned(BigInt(multiplicand), width), "固定被乘数寄存器", { state: xState })}
+      <span class="co-flow-arrow ${aluActive && q0 ? "is-active" : ""}">→</span>
+      <div class="co-alu-stack"><span class="co-acc-feedback ${aluActive ? "is-active" : ""}"><b>${aluActive ? `ACC ${coBitsOfUnsigned(BigInt(accumulatorBefore), width)}` : "ACC"} ↓</b><small>ALU 输入 A</small></span><section class="co-alu-core ${aluActive ? "is-active" : phase === "final" ? "is-good" : ""}"><span>ALU</span><strong>ADD</strong><code>${escapeHtml(aluFormula)}</code></section></div>
+      <span class="co-flow-arrow ${aluActive ? "is-active" : ""}">↗</span>
+      <div class="co-writeback-label"><strong>回写 C:ACC</strong><span>${writebackValue}</span></div>
+    </div>
+    ${shiftPanel}
+    <p class="co-circuit-note">每轮只做两件事：先由 MQ0 控制 ALU 是否累加 X，再把 C、ACC、MQ 当作一个整体右移。</p>
+  </div>`;
+}
+
+function coSimpleArithmeticBits(bits, signed = false) {
+  return String(bits).split("").map((bit, index) => `<span class="${signed && index === 0 ? "is-sign" : ""}">${escapeHtml(bit)}</span>`).join("");
+}
+
+function coSimpleArithmeticOperand(value) {
+  return value < 0 ? `(${value})` : String(value);
+}
+
+function coSimpleArithmeticRows(rows = []) {
+  return rows.map((row) => `<div class="co-basic-formula-row ${row.state || ""} ${row.dividerBefore ? "has-divider" : ""}">
+    <b>${escapeHtml(row.operator || "")}</b>
+    <code>${coSimpleArithmeticBits(row.bits, row.signed)}</code>
+    <span>${escapeHtml(row.note || "")}</span>
+  </div>`).join("");
+}
+
+function coSimpleOverflowMethods(methods) {
+  if (!methods) return "";
+  const overflow = Boolean(methods.overflow);
+  const methodRows = methods.rows.map((method, index) => `<div class="co-overflow-method-row" role="listitem">
+    <strong><b>${index + 1}</b>${escapeHtml(method.title)}</strong>
+    <code>${escapeHtml(method.formula)}</code>
+    <span>${escapeHtml(method.detail)}</span>
+  </div>`).join("");
+  return `<section class="co-overflow-methods ${overflow ? "is-overflow" : "is-safe"}" aria-label="三种加法溢出判别方法">
+    <header><div><span>加法溢出判别</span><strong>三种方法判断同一个 V（即 OF）</strong></div><em>V=${overflow ? 1 : 0} · ${overflow ? "发生溢出" : "没有溢出"}</em></header>
+    <div class="co-overflow-method-list" role="list">${methodRows}</div>
+    <footer>三种方法的结果必须一致：V（即 OF）=0 表示无溢出，V（即 OF）=1 表示有溢出。</footer>
+  </section>`;
+}
+
+function coSimpleArithmeticVisual({ operation, step, phase, decimalExpression, rows, rule, conclusion, overflow = false, signed = false, overflowMethods = null }) {
+  const spec = CO_SIMPLE_OPERATIONS[operation] || CO_SIMPLE_OPERATIONS.add;
+  const stateClass = overflow ? "is-overflow" : step === 3 ? "is-complete" : "";
+  const progressText = step > 0 ? `第 ${step} / 3 步` : "等待输入";
+  return `<article class="co-basic-arithmetic ${stateClass} ${overflowMethods ? "has-overflow-methods" : ""}" aria-label="${escapeHtml(spec.label)}算式演示">
+    <header class="co-basic-head">
+      <div><span>${escapeHtml(spec.label)}</span><strong>${escapeHtml(phase)}</strong></div>
+      <em>${escapeHtml(progressText)}</em>
+    </header>
+    <section class="co-basic-decimal">
+      <span>十进制算式</span>
+      <strong>${escapeHtml(decimalExpression)}</strong>
+    </section>
+    <div class="co-basic-work">
+      <section class="co-basic-binary">
+        <header><strong>二进制${rows.some((row) => row.dividerBefore) ? "竖式" : "编码"}</strong><span>${signed ? "4 位补码" : "4 位无符号数，乘积用 8 位"}</span></header>
+        <div class="co-basic-formula">${coSimpleArithmeticRows(rows)}</div>
+      </section>
+      <aside class="co-basic-rule">
+        <span>这一步只记一句</span>
+        <strong>${escapeHtml(rule)}</strong>
+      </aside>
+    </div>
+    ${coSimpleOverflowMethods(overflowMethods)}
+    <footer class="co-basic-conclusion"><span>${step === 3 ? "最终结果" : "当前结论"}</span><strong>${escapeHtml(conclusion)}</strong></footer>
+  </article>`;
 }
 
 const CO_FLOAT32 = new Float32Array(1);
@@ -1049,16 +1302,6 @@ function coFloatKindLabel(kind) {
   }[kind] || kind;
 }
 
-function coOperationLabel(op) {
-  return {
-    ADD: "加法",
-    SUB: "减法",
-    AND: "按位与",
-    OR: "按位或",
-    XOR: "按位异或",
-  }[op] || op;
-}
-
 function coFloatFieldVisual(label, bits, kind, bitHigh, detail) {
   const cells = String(bits).split("").map((bit, index) => `<span class="co-float-bit"><b>${bit}</b><i>${bitHigh - index}</i></span>`).join("");
   return `<section class="co-float-field ${kind}"><header><strong>${escapeHtml(label)}</strong><span>${bits.length} 位</span></header><div class="co-float-field-bits" style="--field-count:${bits.length}">${cells}</div><p>${escapeHtml(detail)}</p></section>`;
@@ -1091,7 +1334,6 @@ class CoBaseLab {
 const CO_BUILD_DEFAULT_MESSAGE = "Hello, 408!";
 
 const CO_PERFORMANCE_WINDOW_MS = 360;
-const CO_PERFORMANCE_CLOCK_TICKS = 12;
 const CO_PERFORMANCE_FLOATING_OPS_PER_SECOND = 1e9;
 const CO_PERFORMANCE_REQUESTS = [
   { label: "请求 A", arrivalMs: 0, startMs: 0, finishMs: 120 },
@@ -1099,9 +1341,10 @@ const CO_PERFORMANCE_REQUESTS = [
   { label: "请求 C", arrivalMs: 200, startMs: 240, finishMs: 360 },
 ];
 const CO_PERFORMANCE_CASES = [
-  { id: "baseline", label: "基础示例", desc: "1 GHz · 100 条 · CPI 2", frequencyGHz: 1, instructionCount: 100, averageCpi: 2 },
-  { id: "frequency", label: "主频翻倍", desc: "2 GHz · 100 条 · CPI 2", frequencyGHz: 2, instructionCount: 100, averageCpi: 2 },
-  { id: "cpi", label: "CPI 降低", desc: "1 GHz · 100 条 · CPI 1", frequencyGHz: 1, instructionCount: 100, averageCpi: 1 },
+  { id: "baseline", label: "基准程序", frequencyGHz: 1, instructionCount: 100, averageCpi: 2 },
+  { id: "frequency", label: "主频翻倍", frequencyGHz: 2, instructionCount: 100, averageCpi: 2 },
+  { id: "cpi", label: "CPI 降低", frequencyGHz: 1, instructionCount: 100, averageCpi: 1 },
+  { id: "instructions", label: "指令数减半", frequencyGHz: 1, instructionCount: 50, averageCpi: 2 },
 ];
 
 // 使用固定课堂模型，避免浏览器真实跑分受设备和后台任务影响。
@@ -1113,7 +1356,6 @@ function coPerformanceMetrics(caseData) {
   const responseTimes = CO_PERFORMANCE_REQUESTS.map((request) => request.finishMs - request.arrivalMs);
   return {
     ...caseData,
-    caseLabel: `${caseData.label} · ${caseData.desc}`,
     totalCycles,
     clockPeriodNs,
     executionTimeNs,
@@ -1733,82 +1975,273 @@ class CoRadixLab extends CoBaseLab {
   }
 }
 
-class CoComplementLab extends CoBaseLab {
-  constructor() { super("等待补码运算"); }
-  intro() {
-    return demoStep("补码", "补码加减与溢出判定", "输入两个操作数和位宽，选择加法或减法，逐列观察进位链、结果译码和四个标志位。", "溢出标志看有符号越界，进位标志看无符号进位或借位。", emptyVisual("补码运算实验", "输入两个整数后开始。"));
+class CoArithmeticLab extends CoBaseLab {
+  constructor() {
+    super("等待加减乘输入");
+    this.lastResult = null;
   }
-  run(a, b, width, op) {
-    const range = coSignedRange(width);
-    if (a < range.min || a > range.max || b < range.min || b > range.max) throw new Error(`两个操作数需要在 ${range.min} 到 ${range.max} 之间。 `);
+
+  intro(operation = "add") {
+    const spec = CO_SIMPLE_OPERATIONS[operation] || CO_SIMPLE_OPERATIONS.add;
+    this.lastSummary = `等待${spec.label}输入`;
+    this.lastResult = null;
+    const [a, b] = spec.defaults;
+    const width = CO_ARITHMETIC.width;
+    const aBits = coBitsOfUnsigned(coToUnsigned(a, width), width);
+    const bBits = coBitsOfUnsigned(coToUnsigned(b, width), width);
+    return demoStep("开始", `选择${spec.shortLabel}并生成算式`, "这里只看十进制等式、二进制竖式和最终结果。硬件内部过程放在后面的加法器、乘法器实验。", "每种运算固定三步：写编码 → 列算式 → 读结果。", coSimpleArithmeticVisual({
+      operation,
+      step: 0,
+      phase: "等待输入",
+      decimalExpression: `${a} ${spec.symbol} ${b} = ?`,
+      rows: [
+        { operator: "A", bits: aBits, note: `A = ${a}`, signed: spec.signed },
+        { operator: "B", bits: bBits, note: `B = ${b}`, signed: spec.signed },
+      ],
+      rule: "输入两个数后，只用三步看懂这道算式。",
+      conclusion: `默认示例：${a} ${spec.symbol} ${b}`,
+      signed: spec.signed,
+    }));
+  }
+
+  run(a, b, operation) {
+    const spec = CO_SIMPLE_OPERATIONS[operation];
+    if (!spec) throw new Error("请选择加法、减法或乘法。");
+    if (!Number.isInteger(a) || !Number.isInteger(b)) throw new Error("两个操作数都必须是整数。");
+    if (spec.signed) {
+      const range = coSignedRange(CO_ARITHMETIC.width);
+      if (a < range.min || a > range.max || b < range.min || b > range.max) throw new Error(`补码加减的输入范围是 ${range.min} 到 ${range.max}。`);
+    } else {
+      coAssertArithmeticInput(a, b);
+    }
+    if (operation === "add") return this.runAdd(a, b);
+    if (operation === "sub") return this.runSub(a, b);
+    return this.runMultiply(a, b);
+  }
+
+  runAdd(a, b) {
+    const width = CO_ARITHMETIC.width;
     const ua = coToUnsigned(a, width);
-    const operandValue = op === "sub" ? -b : b;
-    const ub = coToUnsigned(operandValue, width);
+    const ub = coToUnsigned(b, width);
+    const aBits = coBitsOfUnsigned(ua, width);
+    const bBits = coBitsOfUnsigned(ub, width);
     const trace = coTraceAdd(ua, ub, width, 0);
     const resultUnsigned = Number(BigInt(`0b${trace.resultBits}`));
     const resultSigned = coSignedFromUnsigned(BigInt(resultUnsigned), width);
-    const signA = coBitsOfUnsigned(ua, width)[0];
-    const signB = coBitsOfUnsigned(ub, width)[0];
+    const signA = aBits[0];
+    const signB = bBits[0];
     const signR = trace.resultBits[0];
-    const flags = { CF: trace.carryOut, OF: signA === signB && signA !== signR ? 1 : 0, ZF: resultUnsigned === 0 ? 1 : 0, SF: Number(signR) };
+    const flags = { CF: trace.carryOut, OF: signA === signB && signR !== signA ? 1 : 0, ZF: resultUnsigned === 0 ? 1 : 0, SF: Number(signR) };
+    const carryIntoSign = trace.carries[width - 1];
+    const carryOutOfSign = trace.carries[width];
+    const carryOverflow = carryIntoSign ^ carryOutOfSign;
+    const extendedWidth = width + 1;
+    const signExtensionMask = 1n << BigInt(width);
+    const extendedA = signA === "1" ? ua | signExtensionMask : ua;
+    const extendedB = signB === "1" ? ub | signExtensionMask : ub;
+    const extendedABits = coBitsOfUnsigned(extendedA, extendedWidth);
+    const extendedBBits = coBitsOfUnsigned(extendedB, extendedWidth);
+    const extendedSumBits = coBitsOfUnsigned((extendedA + extendedB) & coMask(extendedWidth), extendedWidth);
+    const doubleSignBits = extendedSumBits.slice(0, 2);
+    const doubleSignOverflow = Number(doubleSignBits[0]) ^ Number(doubleSignBits[1]);
+    const overflowMethodValues = { sign: flags.OF, carry: carryOverflow, doubleSign: doubleSignOverflow };
+    // 三种判别法必须等价，避免教学界面同时展示矛盾结论。
+    if (new Set(Object.values(overflowMethodValues)).size !== 1) throw new Error("三种溢出判别结果不一致。");
+    const mathematical = a + b;
+    const decimalExpression = `${coSimpleArithmeticOperand(a)} + ${coSimpleArithmeticOperand(b)}`;
+    this.lastResult = { operation: "add", mathematical, register: resultUnsigned, signed: resultSigned, flags, overflowMethods: overflowMethodValues };
+    this.lastSummary = flags.OF ? `${decimalExpression} = ${mathematical}，4 位结果 ${resultSigned}，OF=1` : `${decimalExpression} = ${resultSigned}`;
+    const encodingRows = [
+      { operator: "A", bits: aBits, note: `A = ${a}`, signed: true },
+      { operator: "B", bits: bBits, note: `B = ${b}`, signed: true },
+    ];
+    const formulaRows = [
+      { bits: aBits, note: `[A]补 = ${a}`, signed: true },
+      { operator: "+", bits: bBits, note: `[B]补 = ${b}`, signed: true },
+      { bits: trace.resultBits, note: `机器结果读作 ${resultSigned}`, signed: true, dividerBefore: true, state: flags.OF ? "is-bad" : "is-result" },
+    ];
+    const overflowRule = flags.OF ? "两个加数同号，结果却变号，所以溢出。" : "没有出现“同号相加却变号”，所以不溢出。";
+    const overflowMethods = {
+      overflow: Boolean(flags.OF),
+      rows: [
+        {
+          title: "一位符号位",
+          formula: `V = AₛBₛ¬Sₛ + ¬Aₛ¬BₛSₛ = ${flags.OF}`,
+          detail: `Aₛ=${signA}，Bₛ=${signB}，Sₛ=${signR}；${signA === signB ? `两数同号，结果${signR === signA ? "未变号" : "变号"}` : "两数异号"}`,
+        },
+        {
+          title: "进位异或",
+          formula: `V = C₄ ⊕ C₃ = ${carryOutOfSign} ⊕ ${carryIntoSign} = ${carryOverflow}`,
+          detail: "C₃ 进入符号位，C₄ 从符号位输出",
+        },
+        {
+          title: "双符号位",
+          formula: `V = Sₛ₁ ⊕ Sₛ₂ = ${doubleSignBits[0]} ⊕ ${doubleSignBits[1]} = ${doubleSignOverflow}`,
+          detail: `${extendedABits} + ${extendedBBits} = ${extendedSumBits}，双符号位为 ${doubleSignBits}`,
+        },
+      ],
+    };
+    return [
+      demoStep("编码", "先把两个数写成 4 位补码", `A=${a} 写成 ${aBits}，B=${b} 写成 ${bBits}。正数前面补 0，负数使用补码。`, "[A+B]补 = [A]补 + [B]补。", coSimpleArithmeticVisual({ operation: "add", step: 1, phase: "写补码", decimalExpression: `${decimalExpression} = ?`, rows: encodingRows, rule: "两个数先统一写成 4 位补码。", conclusion: `${a} → ${aBits}，${b} → ${bBits}`, signed: true })),
+      demoStep("列式", "像普通二进制一样从右向左相加", `${aBits} + ${bBits} = ${trace.resultBits}。最低位开始，逢二进一；最高位以外的进位不写进 4 位结果。`, "二进制加法：0+0=0，0+1=1，1+1=10。", coSimpleArithmeticVisual({ operation: "add", step: 2, phase: "列竖式相加", decimalExpression: `${decimalExpression} = ${mathematical}`, rows: formulaRows, rule: "从最右边开始相加，逢二进一。", conclusion: `得到 4 位结果 ${trace.resultBits}`, signed: true })),
+      demoStep("结果", "读出补码，用三种方法判断溢出", flags.OF ? `数学结果 ${mathematical} 超出 4 位补码范围 -8 到 7，因此 ${trace.resultBits} 不能当作正确真值。下方三种判别方法都得到 V=1。` : `${trace.resultBits} 按补码解释为 ${resultSigned}，与数学结果一致。下方三种判别方法都得到 V=0。`, "三种方法必须得到同一个 V：V=0 无溢出，V=1 有溢出。", coSimpleArithmeticVisual({ operation: "add", step: 3, phase: flags.OF ? "结果溢出" : "读出结果", decimalExpression: `${decimalExpression} = ${mathematical}`, rows: formulaRows, rule: overflowRule, conclusion: flags.OF ? `OF=1，数学结果 ${mathematical} 无法用 4 位补码表示` : `${trace.resultBits} = ${resultSigned}，OF=0`, overflow: Boolean(flags.OF), signed: true, overflowMethods })),
+    ];
+  }
+
+  runSub(a, b) {
+    const width = CO_ARITHMETIC.width;
+    const mask = coMask(width);
+    const ua = coToUnsigned(a, width);
+    const ub = coToUnsigned(b, width);
+    const invertedB = (~ub) & mask;
     const aBits = coBitsOfUnsigned(ua, width);
     const bBits = coBitsOfUnsigned(ub, width);
-    const metrics = coFlagMetrics(resultSigned, resultUnsigned, width, flags);
-    this.lastSummary = `${a} ${op === "sub" ? "-" : "+"} ${b} = ${resultSigned}`;
-    const steps = [
-      demoStep("编码", "把操作数写成补码", `操作数甲=${a}，操作数乙=${b}，先按 ${width} 位补码编码。${op === "sub" ? "减法会改写为甲加上乙的相反数。" : "加法直接进入加法器。"}`, "补码加减统一为加法器求和。", coWordVisual("操作数编码", [coBitRow("甲", aBits, `${a}`), coBitRow(op === "sub" ? "乙的相反数" : "乙", bBits, `${operandValue}`)], [{ label: "操作", value: op === "sub" ? "减法" : "加法" }, { label: "位宽", value: `${width} 位` }]))
+    const invertedBits = coBitsOfUnsigned(invertedB, width);
+    const trace = coTraceAdd(ua, invertedB, width, 1);
+    const resultUnsigned = Number(BigInt(`0b${trace.resultBits}`));
+    const resultSigned = coSignedFromUnsigned(BigInt(resultUnsigned), width);
+    const signA = aBits[0];
+    const signB = bBits[0];
+    const signR = trace.resultBits[0];
+    const flags = { CF: trace.carryOut, OF: signA !== signB && signR !== signA ? 1 : 0, ZF: resultUnsigned === 0 ? 1 : 0, SF: Number(signR) };
+    const mathematical = a - b;
+    const aText = coSimpleArithmeticOperand(a);
+    const bText = coSimpleArithmeticOperand(b);
+    const negativeBText = coSimpleArithmeticOperand(-b);
+    const decimalExpression = `${aText} - ${bText}`;
+    this.lastResult = { operation: "sub", mathematical, register: resultUnsigned, signed: resultSigned, flags };
+    this.lastSummary = flags.OF ? `${decimalExpression} = ${mathematical}，4 位结果 ${resultSigned}，OF=1` : `${decimalExpression} = ${resultSigned}`;
+    const negativeBBits = coBitsOfUnsigned((invertedB + 1n) & mask, width);
+    const transformRows = [
+      { operator: "B", bits: bBits, note: `[B]补 = ${b}`, signed: true },
+      { operator: "~", bits: invertedBits, note: "全部位取反", signed: true },
+      { operator: "+1", bits: negativeBBits, note: "得到 [-B]补", signed: true, state: "is-result" },
     ];
+    const formulaRows = [
+      { bits: aBits, note: `[A]补 = ${a}`, signed: true },
+      { operator: "+", bits: negativeBBits, note: "[-B]补", signed: true },
+      { bits: trace.resultBits, note: `机器结果读作 ${resultSigned}`, signed: true, dividerBefore: true, state: flags.OF ? "is-bad" : "is-result" },
+    ];
+    const overflowRule = flags.OF ? "A 与 B 异号，结果却与 A 异号，所以溢出。" : "没有出现“被减数与减数异号且结果变号”，所以不溢出。";
+    return [
+      demoStep("变号", "把减法改写成加法", `先写成 ${decimalExpression} = ${aText} + ${negativeBText}。求 [-B]补时，把 [B]补=${bBits} 的全部位取反得到 ${invertedBits}，再加 1 得到 ${negativeBBits}。`, "[A-B]补 = [A]补 + [-B]补。", coSimpleArithmeticVisual({ operation: "sub", step: 1, phase: "求 [-B]补", decimalExpression: `${decimalExpression} = ${aText} + ${negativeBText}`, rows: transformRows, rule: "减法先变加法：B 全部位取反，再加 1。", conclusion: `[-B]补 = ${negativeBBits}`, signed: true })),
+      demoStep("列式", "用同一套二进制加法", `${aBits} + ${negativeBBits} = ${trace.resultBits}。减法变成加法后，仍然从最右边开始，逢二进一。`, "[A-B]补 = [A]补 + [-B]补。", coSimpleArithmeticVisual({ operation: "sub", step: 2, phase: "列竖式相加", decimalExpression: `${decimalExpression} = ${mathematical}`, rows: formulaRows, rule: "把 [A]补 与 [-B]补直接相加。", conclusion: `得到 4 位结果 ${trace.resultBits}`, signed: true })),
+      demoStep("结果", "把结果补码读成真值", flags.OF ? `数学结果 ${mathematical} 超出 4 位补码范围 -8 到 7，因此发生溢出。` : `${trace.resultBits} 按补码解释为 ${resultSigned}，所以 ${decimalExpression} = ${resultSigned}。`, "减法溢出：A、B 异号且结果与 A 异号。", coSimpleArithmeticVisual({ operation: "sub", step: 3, phase: flags.OF ? "结果溢出" : "读出结果", decimalExpression: `${decimalExpression} = ${mathematical}`, rows: formulaRows, rule: overflowRule, conclusion: flags.OF ? `OF=1，数学结果 ${mathematical} 无法用 4 位补码表示` : `${trace.resultBits} = ${resultSigned}，OF=0`, overflow: Boolean(flags.OF), signed: true })),
+    ];
+  }
+
+  runMultiply(multiplicand, multiplier) {
+    const width = CO_ARITHMETIC.width;
+    const aBits = coBitsOfUnsigned(BigInt(multiplicand), width);
+    const bBits = coBitsOfUnsigned(BigInt(multiplier), width);
+    const product = multiplicand * multiplier;
+    const productBits = coBitsOfUnsigned(BigInt(product), CO_ARITHMETIC.productWidth);
+    const partialRows = [];
     for (let bit = 0; bit < width; bit += 1) {
-      steps.push(demoStep("进位", `处理第 ${bit} 位`, "从最低位向最高位传播进位：甲的当前位、乙的当前位与输入进位相加，生成结果位和输出进位。", "该位结果 = 甲位 + 乙位 + 输入进位。", coAdderVisual("逐位进位链", aBits, bBits, trace, metrics, bit)));
+      if (((multiplier >> bit) & 1) === 0) continue;
+      partialRows.push({
+        operator: partialRows.length === 0 ? "" : "+",
+        bits: coBitsOfUnsigned(BigInt(multiplicand << bit), CO_ARITHMETIC.productWidth),
+        note: `乘数第 ${bit} 位为 1：${multiplicand} 左移 ${bit} 位`,
+        dividerBefore: partialRows.length === 0,
+        state: "is-active",
+      });
     }
-    steps.push(demoStep("标志", "结果译码与标志位", `结果位串按补码解释为 ${resultSigned}。进位标志=${flags.CF} 表示最高位进位，溢出标志=${flags.OF} 表示有符号溢出。`, "同号相加得异号，则溢出标志为 1；结果全 0，则零标志为 1；最高位为 1，则符号标志为 1。", coAdderVisual("结果与标志位", aBits, bBits, trace, metrics)));
+    if (!partialRows.length) partialRows.push({ bits: "0".repeat(CO_ARITHMETIC.productWidth), note: "乘数为 0，部分积为 0", dividerBefore: true, state: "is-active" });
+    const encodingRows = [
+      { operator: "X", bits: aBits, note: `被乘数 = ${multiplicand}` },
+      { operator: "Q", bits: bBits, note: `乘数 = ${multiplier}` },
+    ];
+    const factorRows = [
+      { bits: aBits.padStart(CO_ARITHMETIC.productWidth, "0"), note: `被乘数 ${multiplicand}` },
+      { operator: "×", bits: bBits.padStart(CO_ARITHMETIC.productWidth, "0"), note: `乘数 ${multiplier}` },
+      ...partialRows,
+    ];
+    const resultRows = [
+      ...factorRows,
+      { bits: productBits, note: `乘积 = ${product}`, dividerBefore: true, state: "is-result" },
+    ];
+    this.lastResult = { operation: "mul", product, high: product >> width, low: product & CO_ARITHMETIC.max };
+    this.lastSummary = `${multiplicand} × ${multiplier} = ${product}`;
+    return [
+      demoStep("编码", "把两个因数写成二进制", `被乘数 ${multiplicand} 写成 ${aBits}，乘数 ${multiplier} 写成 ${bBits}。本实验只讲无符号乘法。`, "四位无符号数的乘积最多需要 8 位。", coSimpleArithmeticVisual({ operation: "mul", step: 1, phase: "写二进制", decimalExpression: `${multiplicand} × ${multiplier} = ?`, rows: encodingRows, rule: "先把两个因数写成 4 位二进制。", conclusion: `${multiplicand} → ${aBits}，${multiplier} → ${bBits}` })),
+      demoStep("部分积", "乘数哪一位是 1，就写一行左移后的被乘数", partialRows.map((row) => row.note).join("；") + "。", "部分积 = 被乘数 × 当前乘数位，再按位左移。", coSimpleArithmeticVisual({ operation: "mul", step: 2, phase: "写部分积", decimalExpression: `${multiplicand} × ${multiplier} = ${product}`, rows: factorRows, rule: "乘数位为 1 就写被乘数并左移；为 0 就不贡献。", conclusion: multiplier === 0 ? "乘数为 0，因此乘积为 0" : `共有 ${partialRows.length} 行部分积需要相加` })),
+      demoStep("结果", "把部分积相加", `所有部分积相加得到 ${productBits}，十进制就是 ${product}。`, "乘积 = 所有左移部分积之和。", coSimpleArithmeticVisual({ operation: "mul", step: 3, phase: "相加得乘积", decimalExpression: `${multiplicand} × ${multiplier} = ${product}`, rows: resultRows, rule: "最后把所有部分积相加。", conclusion: `${productBits} = ${product}` })),
+    ];
+  }
+
+}
+
+function coAssertArithmeticInput(a, b) {
+  const values = [a, b];
+  if (values.some((value) => !Number.isInteger(value) || value < CO_ARITHMETIC.min || value > CO_ARITHMETIC.max)) {
+    throw new Error(`两个输入都需要是 ${CO_ARITHMETIC.min} 到 ${CO_ARITHMETIC.max} 的整数。`);
+  }
+}
+
+class CoAdderLab extends CoBaseLab {
+  constructor() { super("等待四位加法器输入"); }
+  intro() {
+    return demoStep("加法器", "寄存器如何通过 ALU 完成四位加法", "输入两个 0 到 15 的无符号数，观察 A、B 寄存器进入 ALU，进位在四个全加器间传播，最后把 C:S 写回结果寄存器。", "一次 ADD 中完成 C0→C4 的组合传播，逐位播放只是为了看清内部结构。", emptyVisual("四位加法器数据通路", "输入两个 0 到 15 的整数后开始。"));
+  }
+  run(a, b) {
+    coAssertArithmeticInput(a, b);
+    const width = CO_ARITHMETIC.width;
+    const aBits = coBitsOfUnsigned(BigInt(a), width);
+    const bBits = coBitsOfUnsigned(BigInt(b), width);
+    const trace = coTraceAdd(BigInt(a), BigInt(b), width);
+    const sum = a + b;
+    this.lastSummary = `${a} + ${b} = ${sum}`;
+    const steps = [
+      demoStep("装载", "A、B 寄存器把操作数送入 ALU", `A=${aBits}，B=${bBits}。控制单元选择 ADD，两个寄存器的四位数据并行送到 ALU 输入端。`, "(A) → ALU.A；(B) → ALU.B；C0 = 0。", coAdderDatapathVisual({ aBits, bBits, trace, sum, phase: "load" })),
+    ];
+    // 逐帧展开组合进位链，帮助学生观察同一次 ALU 加法内部的传播过程。
+    for (let bit = 0; bit < width; bit += 1) {
+      const displayIndex = width - 1 - bit;
+      const structure = bit === 0 ? "C0 固定为 0，因此 FA0 此时等价于半加器。" : `FA${bit} 接收 FA${bit - 1} 产生的 C${bit}。`;
+      steps.push(demoStep("ALU 进位", `观察 FA${bit} 的组合传播`, `${structure} 当前输入为 A${bit}=${aBits[displayIndex]}、B${bit}=${bBits[displayIndex]}、C${bit}=${trace.carries[bit]}，得到 S${bit}=${trace.resultBits[displayIndex]}、C${bit + 1}=${trace.carries[bit + 1]}。`, `A${bit} + B${bit} + C${bit} = ${trace.carries[bit + 1]}${trace.resultBits[displayIndex]}₂。`, coAdderDatapathVisual({ aBits, bBits, trace, sum, phase: "propagate", activeBit: bit })));
+    }
+    steps.push(demoStep("写回", "ALU 把 C4:S3..S0 写入结果寄存器", `进位链稳定后，ALU 输出 ${trace.carryOut}:${trace.resultBits}。结果寄存器锁存完整五位无符号和 ${coBitsOfUnsigned(BigInt(sum), width + 1)}，即十进制 ${sum}。`, "{C4, S3..S0} ← ALU.OUT。", coAdderDatapathVisual({ aBits, bBits, trace, sum, phase: "write", activeBit: width - 1 })));
     return steps;
   }
 }
 
-class CoAluLab extends CoBaseLab {
-  constructor() { super("等待算术逻辑单元控制"); }
+class CoMultiplierLab extends CoBaseLab {
+  constructor() { super("等待四位乘法器输入"); }
   intro() {
-    return demoStep("控制", "加法器与算术逻辑单元控制", "输入两个操作数、位宽和操作，观察控制字如何选择逻辑单元、是否让乙取反、是否给最低位进位。", "减法 = 甲 + 乙逐位取反 + 1。", emptyVisual("算术逻辑单元控制实验", "选择操作后开始。"));
+    return demoStep("乘法器", "ALU 累加与 C:ACC:MQ 联合右移", "输入两个 0 到 15 的无符号数。X 固定保存被乘数，MQ0 控制 ALU 加 X 或加 0，随后 C、ACC、MQ 作为一个整体右移。", "MQ0=1：{C,ACC}←ACC+X；随后 C:ACC:MQ 整体右移一位。", emptyVisual("四位乘法器数据通路", "输入两个 0 到 15 的整数后开始。"));
   }
-  run(a, b, width, op) {
-    const ua = coToUnsigned(a, width);
-    const ub = coToUnsigned(b, width);
-    let operand = ub;
-    let carryIn = 0;
-    let resultUnsigned;
-    let control = "逻辑路径";
-    if (op === "ADD" || op === "SUB") {
-      control = "加法器路径";
-      if (op === "SUB") {
-        operand = (~ub) & coMask(width);
-        carryIn = 1;
-      }
-      const trace = coTraceAdd(ua, operand, width, carryIn);
-      resultUnsigned = Number(BigInt(`0b${trace.resultBits}`));
-    } else if (op === "AND") resultUnsigned = Number(ua & ub);
-    else if (op === "OR") resultUnsigned = Number(ua | ub);
-    else if (op === "XOR") resultUnsigned = Number(ua ^ ub);
-    else throw new Error("未知算术逻辑单元操作。 ");
-    const bits = coBitsOfUnsigned(BigInt(resultUnsigned), width);
-    const resultSigned = coSignedFromUnsigned(BigInt(resultUnsigned), width);
-    const trace = coTraceAdd(ua, operand, width, carryIn);
-    const signA = coBitsOfUnsigned(ua, width)[0];
-    const signB = coBitsOfUnsigned(operand, width)[0];
-    const signR = bits[0];
-    const flags = { CF: control === "加法器路径" ? trace.carryOut : 0, OF: control === "加法器路径" && signA === signB && signA !== signR ? 1 : 0, ZF: resultUnsigned === 0 ? 1 : 0, SF: Number(signR) };
-    const metrics = coFlagMetrics(resultSigned, resultUnsigned, width, flags);
-    const opLabel = coOperationLabel(op);
-    this.lastSummary = `${opLabel} -> ${bits}`;
-    return [
-      demoStep("控制", `选择操作：${opLabel}`, "控制字决定走逻辑单元还是加法器。减法不需要单独减法器，而是让乙逐位取反并把最低位输入进位置 1。", "控制字 + 乙取反 + 最低位输入进位，共同决定硬件路径。", conceptVisual([
-        { title: "控制字", text: opLabel, meta: control, kind: "active" },
-        { title: "乙取反", text: op === "SUB" ? "是" : "否", meta: "乙输入端", kind: op === "SUB" ? "path" : "good" },
-        { title: "最低位输入进位", text: String(carryIn), meta: "最低位", kind: carryIn ? "path" : "good" },
-      ])),
-      demoStep("输入", "寄存器进入算术逻辑单元", `甲和乙先以 ${width} 位进入运算部件，逻辑运算直接逐位计算，算术运算进入加法器。`, "位级硬件不关心十进制格式，只处理二进制位。", coWordVisual("运算输入", [coBitRow("甲", coBitsOfUnsigned(ua, width), `${a}`), coBitRow("乙", coBitsOfUnsigned(ub, width), `${b}`), coBitRow("乙实际输入", coBitsOfUnsigned(operand, width), op === "SUB" ? "乙逐位取反" : "乙原值")], [{ label: "操作", value: opLabel }, { label: "位宽", value: `${width} 位` }])) ,
-      demoStep("执行", `${opLabel}产生结果`, control === "加法器路径" ? "加法器逐列传播进位，得到结果位和标志位。" : "逻辑单元逐位计算，不产生有符号溢出。", control === "加法器路径" ? "加法器结果与标志位。" : "每一位按逻辑函数独立计算。", control === "加法器路径" ? coAdderVisual("加法器路径", coBitsOfUnsigned(ua, width), coBitsOfUnsigned(operand, width), trace, metrics) : coWordVisual("逻辑路径", [coBitRow("甲", coBitsOfUnsigned(ua, width)), coBitRow("乙", coBitsOfUnsigned(ub, width)), coBitRow("结果", bits)], metrics)),
-    ];
+  run(multiplicand, multiplier) {
+    coAssertArithmeticInput(multiplicand, multiplier);
+    const width = CO_ARITHMETIC.width;
+    const mask = CO_ARITHMETIC.max;
+    let carry = 0;
+    let accumulator = 0;
+    let mq = multiplier;
+    const steps = [demoStep("准备", "装入 X、MQ，并把 C、ACC 清零", `X=${coBitsOfUnsigned(BigInt(multiplicand), width)} 保存被乘数，MQ=${coBitsOfUnsigned(BigInt(multiplier), width)} 保存乘数。C=0、ACC=0000，准备执行四轮。`, "X←被乘数；MQ←乘数；C←0；ACC←0000。", coMultiplierDatapathVisual({ phase: "init", round: 0, multiplicand, multiplier, accumulator, mq, carry }))];
+    // 每轮分成 ALU 累加和联合右移两个微操作，贴近真实寄存器数据通路。
+    for (let round = 0; round < width; round += 1) {
+      const lowBit = mq & 1;
+      const accumulatorBefore = accumulator;
+      const addend = lowBit ? multiplicand : 0;
+      const aluSum = accumulatorBefore + addend;
+      carry = aluSum >> width;
+      accumulator = aluSum & mask;
+      steps.push(demoStep("ALU 累加", `第 ${round + 1} 轮：MQ0=${lowBit}，${lowBit ? "ACC 加 X" : "ACC 加 0"}`, `控制器读取 MQ 最低位 ${lowBit}。${lowBit ? `X=${multiplicand} 经数据通路进入 ALU，与 ACC=${accumulatorBefore} 相加。` : `X 通路关闭，ALU 的第二输入选择 0，ACC=${accumulatorBefore} 保持不变。`}ALU 输出 C:ACC=${carry}:${coBitsOfUnsigned(BigInt(accumulator), width)}。`, `{C,ACC} ← ${accumulatorBefore} + ${addend} = ${coBitsOfUnsigned(BigInt(aluSum), width + 1)}₂。`, coMultiplierDatapathVisual({ phase: "alu", round: round + 1, multiplicand, multiplier, accumulator, mq, carry, q0: lowBit, accumulatorBefore, addend, aluSum })));
+
+      const combinedBefore = (carry << (width * 2)) | (accumulator << width) | mq;
+      const combinedAfter = combinedBefore >> 1;
+      const shiftBefore = coBitsOfUnsigned(BigInt(combinedBefore), width * 2 + 1);
+      const shiftAfter = coBitsOfUnsigned(BigInt(combinedAfter), width * 2 + 1);
+      accumulator = (combinedAfter >> width) & mask;
+      mq = combinedAfter & mask;
+      carry = 0;
+      steps.push(demoStep("联合移位", `第 ${round + 1} 轮：C、ACC、MQ 整体右移`, `把 ${shiftBefore} 看成一个九位联合寄存器并整体右移。最高位补 0，原 C 进入 ACC3，原 ACC0 进入 MQ3，原 MQ0 移出。`, `C:ACC:MQ ← ${shiftBefore} >> 1 = ${shiftAfter}。`, coMultiplierDatapathVisual({ phase: "shift", round: round + 1, multiplicand, multiplier, accumulator, mq, carry, q0: lowBit, shiftBefore, shiftAfter })));
+    }
+    const product = (accumulator << width) | mq;
+    this.lastSummary = `${multiplicand} × ${multiplier} = ${product}`;
+    steps.push(demoStep("完成", "四轮结束，从 ACC:MQ 读取八位乘积", `ACC=${coBitsOfUnsigned(BigInt(accumulator), width)} 是乘积高四位，MQ=${coBitsOfUnsigned(BigInt(mq), width)} 是乘积低四位。拼接得到 ${coBitsOfUnsigned(BigInt(product), CO_ARITHMETIC.productWidth)}，即十进制 ${product}。`, "乘积 = ACC[3:0] : MQ[3:0]，C 不属于最终结果。", coMultiplierDatapathVisual({ phase: "final", round: width, multiplicand, multiplier, accumulator, mq, carry })));
+    return steps;
   }
 }
 
@@ -1894,19 +2327,15 @@ class CoFloatAddLab extends CoBaseLab {
 }
 
 class CoPerformanceLab extends CoBaseLab {
-  constructor() { super("等待性能指标示例"); }
+  constructor() { super("一个程序串起性能指标"); }
   intro() {
-    return this.run(CO_PERFORMANCE_CASES[0])[0];
+    return this.run()[0];
   }
-  run(caseData) {
-    const metrics = coPerformanceMetrics(caseData);
+  run() {
+    const metrics = coPerformanceMetrics(CO_PERFORMANCE_CASES[0]);
     this.lastSummary = `${coPerformanceFormatTimeNs(metrics.executionTimeNs)} · ${coPerformanceNumber(metrics.mips)} MIPS`;
     return [
-      demoStep("系统层", "吞吐量与响应时间", `三个请求在 ${CO_PERFORMANCE_WINDOW_MS} ms 内依次完成，系统吞吐量是每秒完成多少请求；请求 B 和 C 因为等待前面的请求，响应时间会更长。`, "吞吐量 = 完成请求数 / 观察时长；响应时间 = 完成时刻 - 到达时刻。", coPerformanceRequestVisual(metrics)),
-      demoStep("时钟", "主频决定每拍多久", `当前主频为 ${coPerformanceNumber(metrics.frequencyGHz)} GHz，表示每秒 ${coPerformanceNumber(metrics.frequencyGHz)} × 10⁹ 拍，因此一个时钟周期是 ${coPerformanceNumber(metrics.clockPeriodNs)} ns。`, "时钟周期 T = 1 / 主频 f。", coPerformanceCpuVisual(metrics, "clock")),
-      demoStep("CPI", "平均每条指令要几拍", `程序 P 有 ${metrics.instructionCount} 条指令，平均 CPI 为 ${coPerformanceNumber(metrics.averageCpi)}，因此总共需要 ${coPerformanceNumber(metrics.totalCycles)} 个时钟周期。CPI 不是单条指令固定不变的数，而是这个程序的平均值。`, `总时钟周期数 = 指令数 IC × 平均 CPI = ${metrics.instructionCount} × ${coPerformanceNumber(metrics.averageCpi)} = ${coPerformanceNumber(metrics.totalCycles)}。`, coPerformanceCpuVisual(metrics, "cpi")),
-      demoStep("执行时间", "程序总共运行多久", `${coPerformanceNumber(metrics.totalCycles)} 个时钟周期，每个周期 ${coPerformanceNumber(metrics.clockPeriodNs)} ns，所以该程序的 CPU 执行时间是 ${coPerformanceFormatTimeNs(metrics.executionTimeNs)}。主频和 CPI 都会影响结果。`, `CPU 执行时间 = IC × CPI / f = ${metrics.instructionCount} × ${coPerformanceNumber(metrics.averageCpi)} / ${coPerformanceNumber(metrics.frequencyGHz)} GHz = ${coPerformanceFormatTimeNs(metrics.executionTimeNs)}。`, coPerformanceCpuVisual(metrics, "time")),
-      demoStep("指标", "IPS、MIPS 与 FLOPS", `本例的指令吞吐为 ${coPerformanceFormatIps(metrics.ips)}，也就是 ${coPerformanceNumber(metrics.mips)} MIPS。FLOPS 只统计浮点运算：这里假设浮点任务每秒完成 1 × 10^9 次运算，即 ${coPerformanceFormatFlops(metrics.floatingOpsPerSecond)}。`, "IPS = f / CPI；MIPS = IPS / 10^6；FLOPS = 每秒浮点运算次数。", coPerformanceCpuVisual(metrics, "units", true)),
+      demoStep("概念讲解", "用一个程序串起性能指标", "本页不做动画，直接用固定例子把 CPU 时间、指令速率与系统请求指标串起来。", "CPU 时间 = IC × CPI / f。", coPerformanceLesson()),
     ];
   }
 }
@@ -4344,8 +4773,9 @@ const labs = {
   coHardwareFlow: new CoHardwareFlowLab(),
   coPerformance: new CoPerformanceLab(),
   coRadix: new CoRadixLab(),
-  coComplement: new CoComplementLab(),
-  coAlu: new CoAluLab(),
+  coComplement: new CoArithmeticLab(),
+  coAdder: new CoAdderLab(),
+  coMultiplier: new CoMultiplierLab(),
   coFloat: new CoFloatLab(),
   coFloatAdd: new CoFloatAddLab(),
 };
@@ -4905,21 +5335,20 @@ const MODULES = [
     domain: "co",
     category: "计算机系统概述",
     title: "计算机性能指标",
-    short: "吞吐量、响应时间、主频、CPI、IPS、CPU 时间",
-    intro: "用一个固定请求队列和一个固定程序，依次讲清系统层的吞吐量与响应时间，以及 CPU 层的主频、时钟周期、CPI、IPS、CPU 执行时间、MIPS 和 FLOPS。",
-    knowledgeTitle: "先分清系统口径和 CPU 口径",
-    knowledgeText: "吞吐量和响应时间描述系统处理请求的表现；主频、CPI 和指令数共同决定一个程序的 CPU 执行时间。",
+    short: "用一个程序和三个请求串联核心指标",
+    intro: "不做跑分或动画。先用同一个程序推导 CPU 时间和 IPS，再用三个请求区分吞吐量、响应时间，最后单独说明 MIPS 与 FLOPS。",
+    knowledgeTitle: "先从一个程序的 CPU 时间开始",
+    knowledgeText: "性能指标并不是一堆孤立公式：指令条数、CPI 和主频先决定 CPU 时间，再自然得到 IPS 和 MIPS；系统请求则用吞吐量与响应时间描述。",
     knowledgePoints: [
+      "CPU 时间 = IC × CPI / f：先算总周期，再除以主频。",
       "吞吐量看单位时间完成多少请求；响应时间看一个请求从到达到完成等了多久。",
-      "时钟周期 T 是主频 f 的倒数；平均 CPI 表示每条指令平均占用多少拍。",
-      "IPS、MIPS、FLOPS 都是吞吐口径，不能脱离具体任务直接当作通用性能结论。",
+      "IPS、MIPS、FLOPS 都需要结合具体任务解释，不能脱离场景直接比较。",
     ],
     lab: labs.coPerformance,
     controls: renderCoPerformanceControls,
     legendItems: [],
-    phaseMarkers: ["1", "2", "3", "4", "5"],
-    phaseRules: [["系统", /^吞吐量/], ["时钟", /^主频/], ["CPI", /^平均每条/], ["时间", /^程序总共/], ["单位", /^IPS/]],
-    initialSteps: () => labs.coPerformance.run(CO_PERFORMANCE_CASES[0]),
+    manualOnly: true,
+    initialSteps: () => labs.coPerformance.run(),
     notes: [
       "主频高表示每秒时钟周期更多，但程序快不快还取决于 CPI 和指令数。",
       "平均 CPI 是程序或机器的平均口径，不等于每条指令都恰好用同样的周期数。",
@@ -4952,34 +5381,61 @@ const MODULES = [
     id: "co-complement",
     domain: "co",
     category: "数据表示与运算",
-    title: "补码加减与溢出判定",
-    short: "进位链、进位标志、溢出标志、零标志、符号标志",
-    intro: "把有符号加减统一成补码加法器过程，逐位观察进位如何传播，并区分无符号进位和有符号溢出。",
+    title: "定点数加减乘",
+    short: "十进制等式、补码竖式、二进制部分积",
+    intro: "选择加法、减法或乘法，用三步看懂十进制等式、二进制竖式和最终结果。这里先学会怎么算，硬件实现留到后面的专项实验。",
+    knowledgeTitle: "先看懂算式，再理解硬件",
+    knowledgeText: "加法直接相加补码；减法先变成 A+(-B)；乘法把乘数中为 1 的位对应的部分积左移后相加。",
+    knowledgePoints: ["加法结果集中展示三种判别：一位符号位、符号位进位异或、双符号位。", "减法：A、B 异号且结果与 A 异号会溢出；乘法最终得到 8 位无符号积。"],
     lab: labs.coComplement,
     controls: renderCoComplementControls,
     legendItems: [],
-    notes: ["减法可以改写为甲加上乙的相反数，硬件仍然走加法器。", "进位标志反映最高位进位，溢出标志反映补码有符号结果是否越界。", "同号相加得到异号，是判断有符号溢出的核心口诀。"],
+    notes: ["加减输入范围是 -8 到 7，按 4 位补码解释。", "加法的三种溢出判别必须得到相同的 V：V=0 无溢出，V=1 有溢出。", "减法统一改写为 A-B=A+(-B)，[-B]补由 [B]补全部位取反再加 1 得到。", "乘法输入范围是 0 到 15，只展示部分积与 8 位积。"],
     cases: [
-      { title: "8 位溢出", desc: "100 + 40 触发溢出", run: () => labs.coComplement.run(100, 40, 8, "add") },
-      { title: "8 位减法", desc: "12 - 25", run: () => labs.coComplement.run(12, 25, 8, "sub") },
-      { title: "4 位进位", desc: "7 + 1", run: () => labs.coComplement.run(7, 1, 4, "add") },
+      { title: "普通加法", desc: "3 + 2 = 5", run: () => runCoArithmeticCase("add", 3, 2) },
+      { title: "加法溢出", desc: "7 + 1 超出四位范围", run: () => runCoArithmeticCase("add", 7, 1) },
+      { title: "补码减法", desc: "3 - 5 = -2", run: () => runCoArithmeticCase("sub", 3, 5) },
+      { title: "二进制乘法", desc: "5 × 3 = 15", run: () => runCoArithmeticCase("mul", 5, 3) },
     ],
   },
   {
-    id: "co-alu",
+    id: "co-adder",
     domain: "co",
     category: "数据表示与运算",
-    title: "加法器与算术逻辑单元控制",
-    short: "加法、减法、按位与、按位或、按位异或",
-    intro: "输入两个操作数、位宽和运算方式，观察控制字如何选择逻辑路径或加法器路径，以及乙取反和最低位进位如何实现减法。",
-    lab: labs.coAlu,
-    controls: renderCoAluControls,
+    title: "加法器设计",
+    short: "寄存器、ALU、全加器进位链、结果写回",
+    intro: "观察 A、B 寄存器进入 ALU，ALU 内四个全加器完成 C0 到 C4 的组合传播，再把完整结果写回 C:S。",
+    knowledgeTitle: "寄存器 → ALU → 结果寄存器",
+    knowledgeText: "四位 ADD 是一次组合运算。逐位播放只是展开 ALU 内部的进位传播，不表示四个位分别占用四个时钟周期。",
+    knowledgePoints: ["FA0 的 C0=0，此时结构等价于半加器；FA1 到 FA3 都接收低位 Cout。", "进位链稳定后，ALU 把 C4 与 S3..S0 一次写回结果寄存器。"],
+    lab: labs.coAdder,
+    controls: renderCoAdderControls,
     legendItems: [],
-    notes: ["算术逻辑单元不需要给减法单独做一套硬件，减法可通过乙取反和最低位进位为 1 实现。", "逻辑运算逐位独立，算术运算需要进位链。", "标志位来自最终位串和加法器进位，而不是来自十进制表达式。"],
+    notes: ["A、B 寄存器并行向 ALU 提供四位操作数。", "蓝色表示当前传播，绿色表示已经稳定；未计算的结果位用“·”占位。", "逐位动画描述组合进位传播，真正写回只在进位链稳定后发生。"],
     cases: [
-      { title: "减法控制", desc: "27 - 14", run: () => labs.coAlu.run(27, 14, 8, "SUB") },
-      { title: "按位与掩码", desc: "十六进制 5A 与 0F", run: () => labs.coAlu.run(0x5A, 0x0F, 8, "AND") },
-      { title: "按位异或翻转", desc: "十六进制 55 异或 0F", run: () => labs.coAlu.run(0x55, 0x0F, 8, "XOR") },
+      { title: "无进位", desc: "5 + 2", run: () => labs.coAdder.run(5, 2) },
+      { title: "连续进位", desc: "7 + 9", run: () => labs.coAdder.run(7, 9) },
+      { title: "最高位进位", desc: "15 + 1", run: () => labs.coAdder.run(15, 1) },
+    ],
+  },
+  {
+    id: "co-multiplier",
+    domain: "co",
+    category: "数据表示与运算",
+    title: "乘法器设计",
+    short: "X、ALU、C/ACC/MQ、联合右移",
+    intro: "X 固定保存被乘数，MQ0 控制 ALU 把 X 或 0 加到 ACC；每轮加法后，C、ACC、MQ 联合右移一次。",
+    knowledgeTitle: "同一个 ALU，重复加法与移位",
+    knowledgeText: "每轮先看 MQ0 决定 ALU 加不加 X，再把 C:ACC:MQ 整体右移。四轮后 ACC:MQ 就是八位乘积。",
+    knowledgePoints: ["MQ0=1 时 ALU 执行 ACC+X；MQ0=0 时第二输入选择 0。", "联合右移时旧 C→ACC3、旧 ACC0→MQ3、旧 MQ0 移出。"],
+    lab: labs.coMultiplier,
+    controls: renderCoMultiplierControls,
+    legendItems: [],
+    notes: ["X 寄存器固定不移位，ALU 的结果回写 C:ACC。", "每轮明确分为 ALU 累加和联合右移两个微操作。", "本实验借用经典 ACC/MQ 数据通路，但只演示四位无符号数，不处理原码符号位。"],
+    cases: [
+      { title: "基本过程", desc: "5 × 3", run: () => labs.coMultiplier.run(5, 3) },
+      { title: "跳过累加", desc: "6 × 4", run: () => labs.coMultiplier.run(6, 4) },
+      { title: "多次累加", desc: "7 × 13", run: () => labs.coMultiplier.run(7, 13) },
     ],
   },
   {
@@ -5292,25 +5748,7 @@ function renderCoHardwareFlowControls() {
 }
 
 function renderCoPerformanceControls() {
-  const cases = CO_PERFORMANCE_CASES.map((item, index) => `<button type="button" class="co-perf-case ${index === 0 ? "is-selected" : ""}" data-performance-case="${escapeHtml(item.id)}" aria-pressed="${index === 0 ? "true" : "false"}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.desc)}</span></button>`).join("");
-  els.controlArea.innerHTML = `
-    <section class="block">
-      <h3>课堂示例</h3>
-      <p>不做真实跑分。请选择一个确定的教材模型，再按“系统 → 时钟 → CPI → 时间 → 单位”逐步观察。</p>
-      <div class="co-perf-case-list" role="group" aria-label="性能指标课堂示例">${cases}</div>
-    </section>`;
-  document.querySelectorAll("[data-performance-case]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const selected = CO_PERFORMANCE_CASES.find((item) => item.id === button.dataset.performanceCase);
-      if (!selected) return;
-      document.querySelectorAll("[data-performance-case]").forEach((item) => {
-        const active = item === button;
-        item.classList.toggle("is-selected", active);
-        item.setAttribute("aria-pressed", String(active));
-      });
-      useLabSteps(labs.coPerformance.run(selected));
-    });
-  });
+  els.controlArea.innerHTML = "";
 }
 
 function renderCoRadixControls() {
@@ -5328,31 +5766,129 @@ function renderCoRadixControls() {
   });
 }
 
+function coArithmeticControlRange(operation) {
+  return CO_SIMPLE_OPERATIONS[operation]?.signed ? coSignedRange(CO_ARITHMETIC.width) : coUnsignedRange(CO_ARITHMETIC.width);
+}
+
+function coValidateArithmeticControls() {
+  const root = document.querySelector("#coArithmeticControls");
+  if (!root) return { valid: false, a: 0, b: 0 };
+  const operation = root.dataset.operation || "add";
+  const spec = CO_SIMPLE_OPERATIONS[operation];
+  const inputA = document.querySelector("#coArithmeticA");
+  const inputB = document.querySelector("#coArithmeticB");
+  const error = document.querySelector("#coArithmeticError");
+  const runButton = document.querySelector("#coArithmeticRun");
+  const range = coArithmeticControlRange(operation);
+  const rawA = inputA.value.trim();
+  const rawB = inputB.value.trim();
+  const a = Number(rawA);
+  const b = Number(rawB);
+  const aIsInteger = Boolean(rawA) && Number.isInteger(a);
+  const bIsInteger = Boolean(rawB) && Number.isInteger(b);
+  const aInRange = aIsInteger && a >= range.min && a <= range.max;
+  const bInRange = bIsInteger && b >= range.min && b <= range.max;
+  const aInvalid = !aInRange;
+  const bInvalid = !bInRange;
+  let message = "";
+  if (!aIsInteger || !bIsInteger) {
+    message = "两个操作数都需要填写整数。";
+  } else if (!aInRange || !bInRange) {
+    message = `${spec.label}的输入范围是 ${range.min} 到 ${range.max}。`;
+  }
+  inputA.setAttribute("aria-invalid", String(aInvalid));
+  inputB.setAttribute("aria-invalid", String(bInvalid));
+  error.hidden = !message;
+  error.textContent = message;
+  runButton.disabled = Boolean(message);
+  return { valid: !message, a, b, operation };
+}
+
+function coApplyArithmeticControlOperation(operation, { values, resetStage = false } = {}) {
+  const root = document.querySelector("#coArithmeticControls");
+  if (!root || !CO_SIMPLE_OPERATIONS[operation]) return;
+  const spec = CO_SIMPLE_OPERATIONS[operation];
+  const range = coArithmeticControlRange(operation);
+  const selectedValues = values || spec.defaults;
+  root.dataset.operation = operation;
+  root.querySelectorAll("[data-co-operation]").forEach((button) => {
+    const selected = button.dataset.coOperation === operation;
+    button.classList.toggle("is-selected", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+  const inputA = document.querySelector("#coArithmeticA");
+  const inputB = document.querySelector("#coArithmeticB");
+  inputA.min = range.min;
+  inputA.max = range.max;
+  inputB.min = range.min;
+  inputB.max = range.max;
+  inputA.value = selectedValues[0];
+  inputB.value = selectedValues[1];
+  document.querySelector("#coArithmeticLabelA").textContent = spec.inputA;
+  document.querySelector("#coArithmeticLabelB").textContent = spec.inputB;
+  document.querySelector("#coArithmeticFormat").textContent = spec.signed ? `4 位补码：${range.min} 到 ${range.max}` : `4 位无符号：${range.min} 到 ${range.max}`;
+  document.querySelector("#coArithmeticRun").textContent = spec.action;
+  coValidateArithmeticControls();
+  if (resetStage) useLabSteps([labs.coComplement.intro(operation)]);
+}
+
+function runCoArithmeticCase(operation, a, b) {
+  coApplyArithmeticControlOperation(operation, { values: [a, b] });
+  return labs.coComplement.run(a, b, operation);
+}
+
 function renderCoComplementControls() {
+  const operationButtons = Object.entries(CO_SIMPLE_OPERATIONS).map(([id, spec]) => `<button type="button" data-co-operation="${id}" aria-pressed="${id === "add" ? "true" : "false"}" class="${id === "add" ? "is-selected" : ""}"><span>${escapeHtml(spec.symbol)}</span><strong>${escapeHtml(spec.shortLabel)}</strong></button>`).join("");
+  els.controlArea.innerHTML = `
+    <section id="coArithmeticControls" class="block co-basic-controls" data-operation="add">
+      <h3>加减乘算式</h3>
+      <p>选一种运算，输入两个数，再按三步看算式。</p>
+      <div class="co-operation-switch" role="group" aria-label="选择加法、减法或乘法">${operationButtons}</div>
+      <div class="co-basic-input-grid">
+        <label for="coArithmeticA"><span id="coArithmeticLabelA">被加数 A</span><input id="coArithmeticA" type="number" step="1" value="3" inputmode="numeric" aria-describedby="coArithmeticRangeText coArithmeticError"></label>
+        <label for="coArithmeticB"><span id="coArithmeticLabelB">加数 B</span><input id="coArithmeticB" type="number" step="1" value="2" inputmode="numeric" aria-describedby="coArithmeticRangeText coArithmeticError"></label>
+      </div>
+      <p id="coArithmeticRangeText" class="co-basic-input-meta"><span id="coArithmeticFormat">4 位补码：-8 到 7</span></p>
+      <p id="coArithmeticError" class="co-basic-inline-error" role="alert" hidden></p>
+      <div class="button-row"><button id="coArithmeticRun" class="primary-btn">生成加法算式</button></div>
+    </section>`;
+  document.querySelectorAll("[data-co-operation]").forEach((button) => {
+    button.addEventListener("click", () => coApplyArithmeticControlOperation(button.dataset.coOperation, { resetStage: true }));
+  });
+  ["#coArithmeticA", "#coArithmeticB"].forEach((selector) => document.querySelector(selector).addEventListener("input", coValidateArithmeticControls));
+  document.querySelector("#coArithmeticRun").addEventListener("click", () => {
+    try {
+      const state = coValidateArithmeticControls();
+      if (!state.valid) return;
+      useLabSteps(labs.coComplement.run(state.a, state.b, state.operation));
+    } catch (error) { showToast(error.message); }
+  });
+  coApplyArithmeticControlOperation("add");
+}
+
+function renderCoAdderControls() {
   els.controlArea.innerHTML = `
     <section class="block">
-      <h3>补码加减</h3>
-      <p>甲和乙按补码解释。减法会转成“甲加上乙的相反数”后进入同一个加法器。</p>
-      <div class="input-row"><input id="coCompA" type="number" value="100"><input id="coCompB" type="number" value="40"></div>
-      <div class="select-row"><select id="coCompWidth"><option value="4">4 位字长</option><option value="8" selected>8 位字长</option><option value="16">16 位字长</option></select><select id="coCompOp"><option value="add">甲加乙</option><option value="sub">甲减乙</option></select></div>
-      <div class="button-row"><button id="coCompRun" class="primary-btn">开始运算</button></div>
+      <h3>四位无符号加法器</h3>
+      <p>只输入 0 到 ${CO_ARITHMETIC.max} 的整数，观察寄存器进入 ALU、内部进位传播和结果写回。</p>
+      <div class="input-row"><input id="coAdderA" type="number" min="${CO_ARITHMETIC.min}" max="${CO_ARITHMETIC.max}" step="1" value="7" aria-label="操作数甲"><input id="coAdderB" type="number" min="${CO_ARITHMETIC.min}" max="${CO_ARITHMETIC.max}" step="1" value="9" aria-label="操作数乙"></div>
+      <div class="button-row"><button id="coAdderRun" class="primary-btn">开始观察进位</button></div>
     </section>`;
-  document.querySelector("#coCompRun").addEventListener("click", () => {
-    try { useLabSteps(labs.coComplement.run(coParseInteger("#coCompA", "操作数甲"), coParseInteger("#coCompB", "操作数乙"), coParseWidth("#coCompWidth"), document.querySelector("#coCompOp").value)); } catch (error) { showToast(error.message); }
+  document.querySelector("#coAdderRun").addEventListener("click", () => {
+    try { useLabSteps(labs.coAdder.run(coParseInteger("#coAdderA", "操作数甲"), coParseInteger("#coAdderB", "操作数乙"))); } catch (error) { showToast(error.message); }
   });
 }
 
-function renderCoAluControls() {
+function renderCoMultiplierControls() {
   els.controlArea.innerHTML = `
     <section class="block">
-      <h3>算术逻辑单元控制字</h3>
-      <p>加法和减法走加法器路径；按位与、按位或、按位异或走逻辑路径。减法会启用乙取反和最低位进位。</p>
-      <div class="input-row"><input id="coAluA" type="number" value="27"><input id="coAluB" type="number" value="14"></div>
-      <div class="select-row"><select id="coAluWidth"><option value="4">4 位字长</option><option value="8" selected>8 位字长</option><option value="16">16 位字长</option></select><select id="coAluOp"><option value="ADD">加法</option><option value="SUB" selected>减法</option><option value="AND">按位与</option><option value="OR">按位或</option><option value="XOR">按位异或</option></select></div>
-      <div class="button-row"><button id="coAluRun" class="primary-btn">运行控制逻辑</button></div>
+      <h3>四位无符号乘法器</h3>
+      <p>只输入 0 到 ${CO_ARITHMETIC.max} 的整数。每轮先走一次 ALU，再观察 C:ACC:MQ 联合右移。</p>
+      <div class="input-row"><input id="coMultiplierM" type="number" min="${CO_ARITHMETIC.min}" max="${CO_ARITHMETIC.max}" step="1" value="5" aria-label="被乘数"><input id="coMultiplierQ" type="number" min="${CO_ARITHMETIC.min}" max="${CO_ARITHMETIC.max}" step="1" value="3" aria-label="乘数"></div>
+      <div class="button-row"><button id="coMultiplierRun" class="primary-btn">开始移位加法</button></div>
     </section>`;
-  document.querySelector("#coAluRun").addEventListener("click", () => {
-    try { useLabSteps(labs.coAlu.run(coParseInteger("#coAluA", "操作数甲"), coParseInteger("#coAluB", "操作数乙"), coParseWidth("#coAluWidth"), document.querySelector("#coAluOp").value)); } catch (error) { showToast(error.message); }
+  document.querySelector("#coMultiplierRun").addEventListener("click", () => {
+    try { useLabSteps(labs.coMultiplier.run(coParseInteger("#coMultiplierM", "被乘数"), coParseInteger("#coMultiplierQ", "乘数"))); } catch (error) { showToast(error.message); }
   });
 }
 
@@ -5441,6 +5977,8 @@ function selectModule(moduleId) {
   document.body.classList.toggle("co-performance-mode", module.id === "co-performance");
   document.body.classList.toggle("co-radix-mode", module.id === "co-radix");
   document.body.classList.toggle("co-float-mode", module.id === "co-float");
+  document.body.classList.toggle("co-basic-arithmetic-mode", module.id === "co-complement");
+  document.body.classList.toggle("co-arithmetic-mode", module.id === "co-adder" || module.id === "co-multiplier");
   const compactWorkbench = module.id.startsWith("sort-") || module.compactWorkbench;
   document.body.classList.toggle("sort-mode", compactWorkbench);
   els.playBtn.hidden = Boolean(module.manualOnly);
