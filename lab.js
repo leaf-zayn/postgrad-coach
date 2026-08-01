@@ -7,6 +7,9 @@ const CO_ARITHMETIC = {
   productWidth: CO_ARITHMETIC_WIDTH * 2,
 };
 
+const EXTERNAL_INITIAL_RUN_SIZE = 3;
+const EXTERNAL_MERGE_WAY = 4;
+
 const CO_SIMPLE_OPERATIONS = {
   add: { symbol: "+", label: "补码加法", shortLabel: "加法", inputA: "被加数 A", inputB: "加数 B", defaults: [3, 2], signed: true, action: "生成加法算式" },
   sub: { symbol: "−", label: "补码减法", shortLabel: "减法", inputA: "被减数 A", inputB: "减数 B", defaults: [3, 5], signed: true, action: "生成减法算式" },
@@ -20,7 +23,7 @@ const CONFIG = {
   maxInputItems: 36,
   coFractionDigits: 12,
   coBuildMobileMaxWidth: 720,
-  sortExternalExample: [37, 12, 89, 5, 64, 28, 73, 41, 9, 56, 18, 92],
+  sortExternalExample: [17, 5, 26, 9, 1, 20, 12, 3, 18, 7, 12, 22],
   bTreeMaxKeys: 3,
   bTreeMinKeys: 1,
   bPlusMinKeys: 2,
@@ -686,16 +689,260 @@ function radixVisual(values, buckets, exp, activeBucket = -1, phase = "distribut
   return `<div class="radix-visual"><div class="radix-rule"><strong>${radixDigitLabel(exp)}</strong><span>桶号 = floor(key / ${exp}) mod 10</span><span>${phase === "collect" ? "按桶序稳定收集" : "保持原顺序分配入桶"}</span></div><div class="radix-source">${source}</div><div class="radix-buckets">${bucketHtml}</div><div class="radix-output"><strong>本轮收集结果</strong><div>${output}</div></div></div>`;
 }
 
-function externalVisual(segments, buffers = [], output = [], activeSegment = -1, stage = "") {
+function externalHeadText(head) {
+  return !head || head.exhausted ? "+∞" : String(head.value);
+}
+
+function externalHeadLabel(head) {
+  if (!head) return "等待";
+  return head.placeholder ? `空路 ${head.slot + 1}` : head.label;
+}
+
+function externalHeadSummary(head) {
+  return `${externalHeadLabel(head)} · ${externalHeadText(head)}`;
+}
+
+function externalCompareHeads(left, right) {
+  if (left.exhausted !== right.exhausted) return left.exhausted ? 1 : -1;
+  if (!left.exhausted && left.value !== right.value) return left.value - right.value;
+  if (left.placeholder !== right.placeholder) return left.placeholder ? 1 : -1;
+  if (left.runOrder !== right.runOrder) return left.runOrder - right.runOrder;
+  return left.slot - right.slot;
+}
+
+function externalMatchHeads(leftSlot, rightSlot, heads, node) {
+  const left = heads[leftSlot];
+  const right = heads[rightSlot];
+  const leftWins = externalCompareHeads(left, right) <= 0;
+  return {
+    node,
+    left: leftSlot,
+    right: rightSlot,
+    winner: leftWins ? leftSlot : rightSlot,
+    loser: leftWins ? rightSlot : leftSlot,
+  };
+}
+
+function externalMatchReason(match, heads) {
+  const left = heads[match.left];
+  const right = heads[match.right];
+  const winner = heads[match.winner];
+  if (externalHeadText(left) === externalHeadText(right)) {
+    return `两者同为 ${externalHeadText(left)}，按固定来源顺序由 ${externalHeadLabel(winner)} 继续向上`;
+  }
+  return `${externalHeadSummary(winner)} 更小，继续向上`;
+}
+
+function externalCreateHeads(group, pointers) {
+  return Array.from({ length: EXTERNAL_MERGE_WAY }, (_, slot) => {
+    const run = group[slot];
+    if (!run) {
+      return {
+        slot,
+        label: `空路 ${slot + 1}`,
+        runOrder: Number.MAX_SAFE_INTEGER - EXTERNAL_MERGE_WAY + slot,
+        value: 0,
+        exhausted: true,
+        placeholder: true,
+      };
+    }
+    const pointer = pointers[slot];
+    return {
+      slot,
+      label: run.label,
+      runOrder: run.originOrder,
+      value: pointer < run.values.length ? run.values[pointer] : 0,
+      exhausted: pointer >= run.values.length,
+      placeholder: false,
+    };
+  });
+}
+
+function externalBuildLoserTree(heads) {
+  const branchWinners = Array(EXTERNAL_MERGE_WAY * 2).fill(null);
+  const losers = Array(EXTERNAL_MERGE_WAY).fill(null);
+  const snapshots = [];
+  heads.forEach((head) => {
+    branchWinners[EXTERNAL_MERGE_WAY + head.slot] = head.slot;
+  });
+  [2, 3, 1].forEach((node) => {
+    const match = externalMatchHeads(branchWinners[node * 2], branchWinners[node * 2 + 1], heads, node);
+    branchWinners[node] = match.winner;
+    losers[node] = match.loser;
+    snapshots.push({
+      losers: [...losers],
+      winner: node === 1 ? match.winner : null,
+      activeNode: node,
+      trace: [match],
+    });
+  });
+  return {
+    losers,
+    winner: branchWinners[1],
+    snapshots,
+  };
+}
+
+function externalWinnerPath(slot) {
+  const path = [];
+  for (let node = Math.floor((EXTERNAL_MERGE_WAY + slot) / 2); node >= 1; node = Math.floor(node / 2)) {
+    path.push(node);
+  }
+  return path;
+}
+
+function externalAdjustLoserTree(tree, heads, changedSlot) {
+  const losers = [...tree.losers];
+  const trace = [];
+  const pathNodes = externalWinnerPath(changedSlot);
+  let challenger = changedSlot;
+  pathNodes.forEach((node) => {
+    const match = externalMatchHeads(challenger, losers[node], heads, node);
+    losers[node] = match.loser;
+    challenger = match.winner;
+    trace.push(match);
+  });
+  return {
+    losers,
+    winner: challenger,
+    trace,
+    pathNodes,
+  };
+}
+
+function externalBuffersFromHeads(heads, activeSlot = -1, mode = "active") {
+  return heads.map((head) => ({
+    label: externalHeadLabel(head),
+    value: externalHeadText(head),
+    active: head.slot === activeSlot && mode === "active",
+    winner: head.slot === activeSlot && mode === "winner",
+    done: head.exhausted,
+    placeholder: head.placeholder,
+    detail: head.placeholder ? "本组不足 4 路" : head.exhausted ? "该段已经取完" : "当前段头",
+  }));
+}
+
+function loserTreeVisual(state) {
+  const heads = state.heads;
+  const points = {
+    0: [330, 34],
+    1: [330, 112],
+    2: [170, 190],
+    3: [490, 190],
+    4: [90, 276],
+    5: [250, 276],
+    6: [410, 276],
+    7: [570, 276],
+  };
+  const edges = [[0, 1], [1, 2], [1, 3], [2, 4], [2, 5], [3, 6], [3, 7]];
+  const pathEdges = new Set();
+  if (Number.isInteger(state.activeStream) && state.pathNodes?.length) {
+    let child = EXTERNAL_MERGE_WAY + state.activeStream;
+    state.pathNodes.forEach((parent) => {
+      pathEdges.add(`${parent}-${child}`);
+      child = parent;
+    });
+    if (state.pathNodes.includes(1)) pathEdges.add("0-1");
+  }
+  if (state.activeNode) {
+    pathEdges.add(`${state.activeNode}-${state.activeNode * 2}`);
+    pathEdges.add(`${state.activeNode}-${state.activeNode * 2 + 1}`);
+    if (state.activeNode === 1 && state.winner !== null) pathEdges.add("0-1");
+  }
+  const edgeHtml = edges.map(([parent, child]) => {
+    const [x1, y1] = points[parent];
+    const [x2, y2] = points[child];
+    return `<line class="loser-tree-edge ${pathEdges.has(`${parent}-${child}`) ? "is-path" : ""}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"></line>`;
+  }).join("");
+  const internalHtml = [1, 2, 3].map((node) => {
+    const slot = state.losers[node];
+    const head = slot === null || slot === undefined ? null : heads[slot];
+    const classes = [
+      "loser-tree-node",
+      "is-loser",
+      state.activeNode === node ? "is-active" : "",
+      head?.exhausted ? "is-exhausted" : "",
+    ].filter(Boolean).join(" ");
+    return `<div class="${classes}" style="left:${points[node][0]}px;top:${points[node][1]}px"><span>LS[${node}] · 败者留存</span><strong>${head ? escapeHtml(externalHeadSummary(head)) : "等待比较"}</strong><small>${head ? "留在本结点" : "尚未写入"}</small></div>`;
+  }).join("");
+  const leafHtml = heads.map((head) => {
+    const node = EXTERNAL_MERGE_WAY + head.slot;
+    const classes = [
+      "loser-tree-node",
+      "is-leaf",
+      state.phase === "adjust" && state.activeStream === head.slot ? "is-active" : "",
+      state.winner === head.slot && !head.exhausted ? "is-winner" : "",
+      head.exhausted ? "is-exhausted" : "",
+      head.placeholder ? "is-placeholder" : "",
+    ].filter(Boolean).join(" ");
+    const detail = head.placeholder ? "空路补 +∞" : head.exhausted ? "段已耗尽" : "当前段头";
+    return `<div class="${classes}" style="left:${points[node][0]}px;top:${points[node][1]}px"><span>${escapeHtml(externalHeadLabel(head))}</span><strong>${escapeHtml(externalHeadText(head))}</strong><small>${detail}</small></div>`;
+  }).join("");
+  const winnerHead = state.winner === null || state.winner === undefined ? null : heads[state.winner];
+  const winnerClasses = [
+    "loser-tree-node",
+    "is-champion",
+    state.phase === "output" ? "is-output" : "",
+    winnerHead?.exhausted ? "is-exhausted" : "",
+  ].filter(Boolean).join(" ");
+  const winnerDetail = !winnerHead ? "建树完成后产生" : winnerHead.exhausted ? "全部段已耗尽，归并结束" : "下一条输出记录";
+  const winnerHtml = `<div class="${winnerClasses}" style="left:${points[0][0]}px;top:${points[0][1]}px"><span>LS[0] · 全局胜者</span><strong>${winnerHead ? escapeHtml(externalHeadSummary(winnerHead)) : "等待建树"}</strong><small>${winnerDetail}</small></div>`;
+  const traceHtml = state.trace?.length
+    ? state.trace.map((match, index) => {
+      const winner = heads[match.winner];
+      const loser = heads[match.loser];
+      return `<div class="loser-tree-trace-row ${index === state.trace.length - 1 ? "is-current" : ""}"><span>比较 ${escapeHtml(externalHeadSummary(heads[match.left]))} ↔ ${escapeHtml(externalHeadSummary(heads[match.right]))}</span><strong>${escapeHtml(externalHeadLabel(winner))} 上升</strong><em>${escapeHtml(externalHeadLabel(loser))} 留在 LS[${match.node}]</em></div>`;
+    }).join("")
+    : state.phase === "output" && winnerHead
+      ? `<div class="loser-tree-trace-row is-current"><span>读取 LS[0] = ${escapeHtml(externalHeadSummary(winnerHead))}</span><strong>无需重新比较</strong><em>写入输出缓冲区</em></div>`
+      : `<div class="loser-tree-trace-row is-idle"><span>4 个段头已就位</span><strong>等待比较</strong><em>从叶子向根建立</em></div>`;
+  const phaseMeta = {
+    load: ["装入段头", "每个归并段只读当前最小值"],
+    build: ["建立败者树", "固定 4 路只需比较 k−1 = 3 次"],
+    output: ["读出胜者", "直接读取 LS[0]，输出代价 O(1)"],
+    adjust: ["路径重赛", "只比较 log₂4 = 2 次"],
+  }[state.phase] || ["败者树", "胜者上升，败者留在内部结点"];
+  return `<section class="loser-tree-panel is-${escapeHtml(state.phase || "idle")}"><header><div><span>LOSER TREE · k=4</span><h4>四路败者树</h4></div><div><strong>${phaseMeta[0]}</strong><small>${phaseMeta[1]}</small></div></header><div class="loser-tree-scroll" tabindex="0" role="group" aria-label="四路败者树，可横向滚动"><div class="loser-tree-board"><svg viewBox="0 0 660 330" aria-hidden="true">${edgeHtml}</svg>${leafHtml}${internalHtml}${winnerHtml}</div></div><div class="loser-tree-trace">${traceHtml}</div><p class="loser-tree-note">${escapeHtml(state.note || "数值小者继续向上，败者留在内部结点；相等时来源靠前者胜出。")}</p></section>`;
+}
+
+function externalVisual({
+  segments = [],
+  buffers = [],
+  output = [],
+  activeSegment = -1,
+  winnerSegment = -1,
+  stage = "",
+  stageMeta = "",
+  loserTree = null,
+  highlightOutput = -1,
+} = {}) {
   const segmentHtml = segments.map((segment, index) => {
     const values = Array.isArray(segment) ? segment : segment.values;
     const label = Array.isArray(segment) ? `归并段 R${index + 1}` : segment.label;
-    const records = values.map((value) => `<span>${escapeHtml(value)}</span>`).join("");
-    return `<div class="run-segment ${index === activeSegment ? "active" : ""}"><strong>${escapeHtml(label)}</strong><div>${records}</div></div>`;
+    const pointer = Array.isArray(segment) ? -1 : segment.pointer;
+    const records = values.map((value, recordIndex) => {
+      const classes = [
+        recordIndex < pointer ? "is-consumed" : "",
+        recordIndex === pointer ? "is-head" : "",
+        index === activeSegment && recordIndex === pointer ? "is-active" : "",
+        index === winnerSegment && recordIndex === pointer ? "is-winner" : "",
+      ].filter(Boolean).join(" ");
+      return `<span class="${classes}">${escapeHtml(value)}</span>`;
+    }).join("");
+    const segmentClasses = [index === activeSegment ? "active" : "", index === winnerSegment ? "winner" : ""].filter(Boolean).join(" ");
+    return `<div class="run-segment ${segmentClasses}"><strong>${escapeHtml(label)}</strong><div class="run-records">${records}</div></div>`;
   }).join("");
-  const bufferHtml = buffers.length ? buffers.map((buffer) => `<div class="merge-buffer ${buffer.done ? "done" : buffer.active ? "active" : ""}"><strong>${escapeHtml(buffer.label)}</strong><span>${buffer.done ? "空" : escapeHtml(buffer.value)}</span></div>`).join("") : `<div class="merge-buffer empty"><strong>输入缓冲区</strong><span>等待装入段头</span></div>`;
-  const outputHtml = output.length ? output.map((value) => `<span>${escapeHtml(value)}</span>`).join("") : `<em>等待输出</em>`;
-  return `<div class="external-visual"><div class="external-stage">${escapeHtml(stage || "外部排序模拟")}</div><section><h4>磁盘上的有序归并段</h4><div class="run-grid">${segmentHtml}</div></section><section><h4>内存输入缓冲区</h4><div class="merge-buffer-row">${bufferHtml}</div></section><section><h4>输出缓冲区 / 新归并段</h4><div class="external-output">${outputHtml}</div></section></div>`;
+  const bufferHtml = buffers.length
+    ? buffers.map((buffer) => {
+      const classes = ["merge-buffer", buffer.active ? "active" : "", buffer.winner ? "winner" : "", buffer.done ? "done" : "", buffer.placeholder ? "placeholder" : ""].filter(Boolean).join(" ");
+      return `<div class="${classes}"><strong>${escapeHtml(buffer.label)}</strong><span>${escapeHtml(buffer.value)}</span><small>${escapeHtml(buffer.detail)}</small></div>`;
+    }).join("")
+    : `<div class="merge-buffer empty"><strong>输入缓冲区</strong><span>—</span><small>等待装入段头</small></div>`;
+  const outputHtml = output.length
+    ? output.map((value, index) => `<span class="${index === highlightOutput ? "is-new" : index === output.length - 1 ? "is-latest" : ""}">${escapeHtml(value)}</span>`).join("")
+    : `<em>等待 LS[0] 产生第一个胜者</em>`;
+  const treeHtml = loserTree ? loserTreeVisual(loserTree) : "";
+  return `<div class="external-visual"><div class="external-stage"><strong>${escapeHtml(stage || "外部排序模拟")}</strong><span>${escapeHtml(stageMeta || `初始段长度=${EXTERNAL_INITIAL_RUN_SIZE} · 归并路数 k=${EXTERNAL_MERGE_WAY}`)}</span></div><section class="external-runs"><h4>磁盘归并段 <small>段内有序</small></h4><div class="run-grid" tabindex="0" aria-label="磁盘归并段，可横向滚动">${segmentHtml}</div></section><section class="external-buffers"><h4>四路输入缓冲区 <small>只装各段当前段头</small></h4><div class="merge-buffer-scroll" tabindex="0" aria-label="四路输入缓冲区，可横向滚动"><div class="merge-buffer-row">${bufferHtml}</div></div></section>${treeHtml}<section class="external-output-panel"><h4>输出缓冲区 <small>胜者依次写入</small></h4><div class="external-output">${outputHtml}</div></section></div>`;
 }
 
 function conceptVisual(cards) {
@@ -2675,7 +2922,7 @@ const SORT_PHASE_RULES = {
   heap: [["结构映射", /数组映射/], ["建立大根堆", /比较父节点|满足堆|交换/], ["取出堆顶", /最大值放到/], ["完成", /排序完成/]],
   merge: [["准备", /初始/], ["递归分解", /分解区间/], ["双指针归并", /合并 \[/], ["写回", /写入|复制剩余/], ["区间完成", /已有序/]],
   radix: [["准备", /初始/], ["选择数位", /准备按/], ["分配入桶", /放入桶/], ["稳定收集", /收集桶|处理完成/]],
-  external: [["生成初始段", /内存放不下|生成归并段/], ["多路归并", /第 .* 趟|输出最小值/], ["完成", /外部排序完成/]],
+  external: [["生成初始段", /内存放不下|全部装入内存|生成归并段/], ["败者树归并", /装入 .*个段头|无需建立败者树/], ["完成", /外部排序完成/]],
 };
 
 function getModulePhases(module) {
@@ -4462,51 +4709,230 @@ class SortLab {
   }
 
   external(values) {
-    const memorySize = 3;
-    const mergeWay = 2;
-    const initialRunCount = Math.ceil(values.length / memorySize);
+    const runSize = EXTERNAL_INITIAL_RUN_SIZE;
+    const mergeWay = EXTERNAL_MERGE_WAY;
+    const initialRunCount = Math.ceil(values.length / runSize);
     const mergePassCount = Math.ceil(Math.log(Math.max(initialRunCount, 1)) / Math.log(mergeWay));
+    let runSerial = 0;
+    const makeRun = (runValues, originOrder = null) => {
+      runSerial += 1;
+      return { label: `R${runSerial}`, values: [...runValues], order: runSerial, originOrder: originOrder ?? runSerial };
+    };
     const runs = [];
-    this.steps.push(demoStep("外部排序", "内存放不下，先生成初始归并段", `本例有 ${values.length} 条记录，假设内存一次只能装 ${memorySize} 条，所以会先切成 ${initialRunCount} 个初始归并段。`, `外部排序核心：r=${initialRunCount} 个初始归并段，k=${mergeWay} 路归并，归并趟数 s≈ceil(log_${mergeWay} ${initialRunCount})=${mergePassCount}。`, externalVisual([{ label: "原始文件 F", values }], [], [], 0, `内存容量 M=${memorySize}，准备生成初始归并段`)));
-    for (let start = 0; start < values.length; start += memorySize) {
-      const chunk = values.slice(start, start + memorySize);
+    this.steps.push(demoStep(
+      "外部排序",
+      initialRunCount > 1 ? "内存放不下，先生成初始归并段" : "全部装入内存，生成唯一初始段",
+      initialRunCount > 1
+        ? `本例有 ${values.length} 条记录，初始段工作区每次处理 ${runSize} 条，先切成 ${initialRunCount} 个有序段。`
+        : `本例只有 ${values.length} 条记录，一次就能生成长度不超过 ${runSize} 的唯一初始段。`,
+      `外部排序核心：r=${initialRunCount}，k=${mergeWay}，归并趟数约为 ceil(log_${mergeWay} r)=${mergePassCount}。`,
+      externalVisual({
+        segments: [{ label: "原始文件 F", values, pointer: -1 }],
+        activeSegment: 0,
+        stage: `初始段工作区每次处理 ${runSize} 条`,
+        stageMeta: `磁盘文件 → 每组 ${runSize} 条 → 段内排序`,
+      }),
+    ));
+    for (let start = 0; start < values.length; start += runSize) {
+      const chunk = values.slice(start, start + runSize);
       const sorted = [...chunk].sort((a, b) => a - b);
-      runs.push(sorted);
-      this.steps.push(demoStep("外部排序", `生成归并段 R${runs.length}`, `读入 ${chunk.join(", ")}，在内存中排成 ${sorted.join(", ")}，再写回磁盘成为一个初始归并段。`, "每个初始归并段内部有序，但段与段之间还没有整体有序。", externalVisual(runs, [], [], runs.length - 1, "初始归并段生成")));
+      const run = makeRun(sorted);
+      runs.push(run);
+      this.steps.push(demoStep(
+        "外部排序",
+        `生成归并段 ${run.label}`,
+        `读入 ${chunk.join(", ")}，在内存中排成 ${sorted.join(", ")}，再写回磁盘。`,
+        "每个初始归并段内部有序，但不同段之间还没有整体有序。",
+        externalVisual({
+          segments: runs,
+          activeSegment: runs.length - 1,
+          stage: `初始归并段 ${run.label} 已写回磁盘`,
+          stageMeta: `已生成 ${runs.length} / ${initialRunCount} 个初始段`,
+        }),
+      ));
+    }
+    if (initialRunCount === 1) {
+      this.steps.push(demoStep(
+        "外部排序",
+        "只有一个初始段，无需建立败者树",
+        `${runs[0].label} 已经包含全部记录且段内有序，没有其它归并段需要比较，直接作为最终结果。`,
+        "败者树用于两个及以上有序段的多路归并；只有一个段时直接结束。",
+        externalVisual({
+          segments: runs,
+          winnerSegment: 0,
+          stage: "单个初始段直接完成",
+          stageMeta: "不装入四路缓冲区 · 不建立败者树",
+        }),
+      ));
     }
 
     let pass = 1;
-    let currentRuns = runs.map((run) => [...run]);
+    let currentRuns = runs.map((run) => ({ ...run, values: [...run.values] }));
     while (currentRuns.length > 1) {
       const nextRuns = [];
       for (let start = 0; start < currentRuns.length; start += mergeWay) {
-        const group = currentRuns.slice(start, start + mergeWay).map((run) => [...run]);
+        const group = currentRuns.slice(start, start + mergeWay);
+        if (group.length === 1) {
+          nextRuns.push(group[0]);
+          this.steps.push(demoStep(
+            "外部排序",
+            `第 ${pass} 趟：单段无需归并`,
+            `本组只有 ${group[0].label}，直接带到下一趟，不必建立败者树。`,
+            "只有两个及以上归并段时才需要比较；单段直接保留。",
+            externalVisual({
+              segments: group,
+              activeSegment: 0,
+              stage: `第 ${pass} 趟 · ${group[0].label} 直接晋级`,
+              stageMeta: "本组只有 1 路，不发生比较和写回",
+            }),
+          ));
+          continue;
+        }
         const pointers = Array(group.length).fill(0);
         const output = [];
-        this.steps.push(demoStep("外部排序", `第 ${pass} 趟：归并 ${group.length} 个段`, "每个输入缓冲区只装当前段的段头记录，每次从这些段头里选最小值写入输出缓冲区。", "二路归并示例：k=2；真实外排可用多路归并和败者树优化选择。", externalVisual(group, group.map((run, index) => ({ label: `R${start + index + 1} 段头`, value: run[0], active: false })), output, -1, `第 ${pass} 趟归并`)));
-        while (pointers.some((pointer, index) => pointer < group[index].length)) {
-          let winner = -1;
-          for (let index = 0; index < group.length; index += 1) {
-            if (pointers[index] >= group[index].length) continue;
-            if (winner === -1 || group[index][pointers[index]] < group[winner][pointers[winner]]) winner = index;
-          }
-          output.push(group[winner][pointers[winner]]);
-          pointers[winner] += 1;
-          const buffers = group.map((run, index) => ({
-            label: `R${start + index + 1} 段头`,
-            value: run[pointers[index]],
-            active: index === winner,
-            done: pointers[index] >= run.length,
-          }));
-          this.steps.push(demoStep("外部排序", `输出最小值 ${output[output.length - 1]}`, `比较各输入缓冲区段头，选择最小值 ${output[output.length - 1]} 写入输出缓冲区，然后对应段指针后移。`, "普通 k 路归并每次找最小可 O(k)，败者树可降到 O(log k)。", externalVisual(group, buffers, output, winner, `第 ${pass} 趟：选择段头最小值`)));
+        const segmentState = () => group.map((run, index) => ({ ...run, pointer: pointers[index] }));
+        let heads = externalCreateHeads(group, pointers);
+        this.steps.push(demoStep(
+          "外部排序",
+          `第 ${pass} 趟：装入 ${group.length} 个段头`,
+          `${group.map((run) => run.label).join("、")} 各取一个段头放入叶子；不足 ${mergeWay} 路的位置补 +∞，保证它不会抢走胜者。`,
+          "叶子保存当前段头；内部结点保存败者；LS[0] 单独保存全局胜者。",
+          externalVisual({
+            segments: segmentState(),
+            buffers: externalBuffersFromHeads(heads),
+            output,
+            stage: `第 ${pass} 趟 · 装入四路段头`,
+            stageMeta: `实际 ${group.length} 路 · 空路用 +∞ 占位`,
+            loserTree: {
+              heads,
+              losers: Array(mergeWay).fill(null),
+              winner: null,
+              phase: "load",
+              note: "先把段头放到 4 个叶子；下一步从底向上建立败者树。",
+            },
+          }),
+        ));
+        const built = externalBuildLoserTree(heads);
+        built.snapshots.forEach((snapshot, buildIndex) => {
+          const match = snapshot.trace[0];
+          const winner = heads[match.winner];
+          const loser = heads[match.loser];
+          this.steps.push(demoStep(
+            "外部排序",
+            `建树：${externalHeadLabel(heads[match.left])} 与 ${externalHeadLabel(heads[match.right])} 比较`,
+            `第 ${buildIndex + 1} / ${mergeWay - 1} 次建树比较：${externalMatchReason(match, heads)}；${externalHeadSummary(loser)} 留在 LS[${match.node}]。`,
+            "固定 4 路败者树从叶子向根建树，共比较 k−1=3 次；相等时来源位置更靠前的归并段获胜。",
+            externalVisual({
+              segments: segmentState(),
+              buffers: externalBuffersFromHeads(heads),
+              output,
+              stage: `第 ${pass} 趟 · 建立败者树`,
+              stageMeta: `建树比较 ${buildIndex + 1} / ${mergeWay - 1}`,
+              loserTree: {
+                heads,
+                ...snapshot,
+                activeStream: null,
+                pathNodes: [],
+                phase: "build",
+                note: `胜者 ${externalHeadLabel(winner)} 继续向根，败者 ${externalHeadLabel(loser)} 留在当前结点。`,
+              },
+            }),
+          ));
+        });
+        let tree = { losers: [...built.losers], winner: built.winner };
+        while (!heads[tree.winner].exhausted) {
+          const winnerSlot = tree.winner;
+          const winnerHead = heads[winnerSlot];
+          const value = winnerHead.value;
+          output.push(value);
+          this.steps.push(demoStep(
+            "外部排序",
+            `胜者输出 ${value}`,
+            `直接读取 LS[0]：当前胜者是 ${winnerHead.label} 的 ${value}，把它写入输出缓冲区。这一帧先保留旧段头，便于看清是谁胜出。`,
+            "读出胜者不需要重新扫描 4 个缓冲区；相等关键字由来源位置更靠前的归并段先输出。",
+            externalVisual({
+              segments: segmentState(),
+              buffers: externalBuffersFromHeads(heads, winnerSlot, "winner"),
+              output,
+              winnerSegment: winnerSlot,
+              highlightOutput: output.length - 1,
+              stage: `第 ${pass} 趟 · 读取 LS[0]`,
+              stageMeta: `${winnerHead.label} 胜出 · 输出 ${value}`,
+              loserTree: {
+                heads,
+                losers: tree.losers,
+                winner: tree.winner,
+                activeStream: winnerSlot,
+                pathNodes: externalWinnerPath(winnerSlot),
+                trace: [],
+                phase: "output",
+                note: "先输出 LS[0] 指向的段头；下一帧再从同一归并段补入新段头。",
+              },
+            }),
+          ));
+          pointers[winnerSlot] += 1;
+          heads = externalCreateHeads(group, pointers);
+          const adjusted = externalAdjustLoserTree(tree, heads, winnerSlot);
+          tree = { losers: adjusted.losers, winner: adjusted.winner };
+          const replacement = heads[winnerSlot];
+          this.steps.push(demoStep(
+            "外部排序",
+            "沿胜者路径重赛",
+            `${winnerHead.label} 指针后移，叶子补入 ${externalHeadText(replacement)}；只沿该叶子到根的路径重新比较 ${adjusted.trace.length} 次，不重建整棵树。`,
+            "4 路败者树每次调整只需 log₂4=2 次比较；归并段耗尽后补 +∞。",
+            externalVisual({
+              segments: segmentState(),
+              buffers: externalBuffersFromHeads(heads, winnerSlot),
+              output,
+              activeSegment: winnerSlot,
+              stage: `第 ${pass} 趟 · 补入并重赛`,
+              stageMeta: `${winnerHead.label} 新段头 = ${externalHeadText(replacement)}`,
+              loserTree: {
+                heads,
+                losers: adjusted.losers,
+                winner: adjusted.winner,
+                activeStream: winnerSlot,
+                pathNodes: adjusted.pathNodes,
+                trace: adjusted.trace,
+                phase: "adjust",
+                note: "蓝色路径就是本次重赛范围；未经过的另一棵子树完全不用再比较。",
+              },
+            }),
+          ));
         }
-        nextRuns.push(output);
-        this.steps.push(demoStep("外部排序", `形成新归并段 R${nextRuns.length}`, `本组归并完成，输出缓冲区写回磁盘，形成更长的有序归并段：${output.join(", ")}。`, "每完成一趟，归并段数量大约缩小为 ceil(r/k)。", externalVisual(nextRuns, [], output, nextRuns.length - 1, `第 ${pass} 趟完成一个新段`)));
+        const mergedRun = makeRun(output, Math.min(...group.map((run) => run.originOrder)));
+        nextRuns.push(mergedRun);
+        this.steps.push(demoStep(
+          "外部排序",
+          `第 ${pass} 趟：形成新归并段 ${mergedRun.label}`,
+          `本组归并完成，输出缓冲区写回磁盘，形成更长的有序段：${output.join(", ")}。`,
+          "每完成一趟，归并段数量约缩小为 ceil(r/k)，从而减少后续磁盘 I/O 趟数。",
+          externalVisual({
+            segments: [mergedRun],
+            output,
+            winnerSegment: 0,
+            stage: `第 ${pass} 趟 · ${mergedRun.label} 写回磁盘`,
+            stageMeta: `本段共 ${output.length} 条记录`,
+          }),
+        ));
       }
       currentRuns = nextRuns;
       pass += 1;
     }
-    this.steps.push(demoStep("外部排序", "外部排序完成", `最终只剩一个全局有序归并段：${currentRuns[0].join(", ")}。`, `本例 r=${runs.length}，k=${mergeWay}，归并趟数 s≈ceil(log_${mergeWay} ${runs.length})=${mergePassCount}。数据越多，外部排序的段和缓冲区变化越明显。`, externalVisual(currentRuns, [], currentRuns[0], 0, "最终有序文件")));
+    const finalRun = currentRuns[0];
+    this.steps.push(demoStep(
+      "外部排序",
+      "外部排序完成",
+      `最终只剩一个全局有序归并段：${finalRun.values.join(", ")}。`,
+      `本例 r=${runs.length}，k=${mergeWay}，实际需要 ${mergePassCount} 趟归并；败者树把每次选择和调整降为 O(log k)。`,
+      externalVisual({
+        segments: [finalRun],
+        output: finalRun.values,
+        winnerSegment: 0,
+        stage: "最终有序文件",
+        stageMeta: `${values.length} 条记录 · ${mergePassCount} 趟四路归并`,
+      }),
+    ));
   }
 }
 
@@ -5184,15 +5610,19 @@ const SORT_EXPERIMENTS = [
     id: "sort-external",
     method: "external",
     category: "排序 · 外部排序",
-    title: "外部排序",
-    short: "初始归并段、多路归并、I/O 趟数",
-    intro: "模拟内存一次只能容纳少量记录：先生成初始归并段，再通过多趟归并得到最终有序文件。",
-    knowledgeText: "外部排序的主要代价是磁盘 I/O。减少初始归并段数量、提高归并路数可以减少归并趟数。",
-    knowledgePoints: ["归并趟数约为 ceil(log_k r)。", "败者树用于降低多路归并时选择最小段头的代价。"],
-    notes: ["重点观察归并段、输入缓冲区和输出缓冲区。", "多路归并可减少趟数，但需要更多缓冲区。", "置换选择可生成更长的初始归并段。"],
+    title: "外部排序与败者树",
+    short: "四路归并、败者树、路径重赛",
+    intro: "先把记录按每 3 条生成一个初始归并段，再用固定 4 路败者树逐个选择最小段头。",
+    knowledgeText: "败者树让每场比较的胜者继续向上、败者留在内部结点；LS[0] 单独保存全局胜者。输出后只沿胜者路径重赛。",
+    knowledgePoints: ["建树比较 k−1 次，选出胜者后可直接读取 LS[0]。", "每次补入新段头只需 O(log k) 次比较；段耗尽时补 +∞。"],
+    notes: ["金色结点是留存的败者，不表示错误。", "绿色是当前全局胜者，蓝色是本次重赛路径。", "关键字相等时，来源位置更靠前的记录先输出。"],
     defaultValues: CONFIG.sortExternalExample,
-    profile: [["核心代价", "磁盘 I/O"], ["初始段", "r"], ["归并路数", "k"], ["趟数", "ceil(log_k r)"]],
-    cases: [{ title: "二路归并", desc: "12 条记录，多趟归并", values: CONFIG.sortExternalExample }, { title: "六条记录", desc: "观察两组初始段", values: [42, 7, 31, 18, 55, 2] }],
+    profile: [["初始段长度", "3 条"], ["归并路数", "k = 4"], ["调整比较", "log₂4 = 2"], ["空路", "+∞"]],
+    cases: [
+      { title: "四路完整建树", desc: "12 条记录，包含相等关键字", values: CONFIG.sortExternalExample },
+      { title: "跨两趟归并", desc: "14 条记录，观察空路 +∞", values: [42, 7, 31, 18, 55, 2, 29, 13, 44, 6, 38, 11, 27, 4] },
+      { title: "相等关键字", desc: "观察来源靠前的记录先胜出", values: [8, 5, 5, 5, 8, 5, 5, 5, 8, 5, 5, 5] },
+    ],
   },
 ];
 
@@ -5975,7 +6405,7 @@ function renderSortModuleControls(config) {
   const inputHint = config.method === "radix"
     ? "请输入 2 至 14 个非负整数，使用逗号分隔。"
     : config.method === "external"
-      ? "建议输入 6 至 14 个整数，记录越多越容易看清归并段变化。"
+      ? "建议输入 10 至 14 个整数；不足 4 路的位置会自动补 +∞。"
       : "请输入 2 至 14 个整数，使用逗号分隔。";
   els.controlArea.innerHTML = `
     <section class="block">

@@ -8575,3 +8575,495 @@ h1, h2, h3, p { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) {
   .co-float-special-grid button { transition: none; }
 }
+
+/* External sorting: fixed four-way loser-tree teaching board. */
+.lab-console-page.sort-mode .external-visual {
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+}
+
+.lab-console-page.sort-mode .external-stage {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--green);
+  border-radius: 0;
+  color: var(--ink);
+  background: color-mix(in oklab, var(--paper-strong) 90%, var(--green) 10%);
+  font-weight: 400;
+}
+
+.lab-console-page.sort-mode .external-stage strong {
+  color: var(--green-deep);
+  font-size: 13px;
+}
+
+.lab-console-page.sort-mode .external-stage span {
+  color: var(--muted);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 10px;
+  text-align: right;
+}
+
+.lab-console-page.sort-mode .external-visual > section {
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--paper-strong);
+  box-shadow: none;
+}
+
+.lab-console-page.sort-mode .external-visual h4 {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.lab-console-page.sort-mode .external-visual h4 small {
+  color: var(--muted);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.lab-console-page.sort-mode .run-grid,
+.lab-console-page.sort-mode .merge-buffer-scroll,
+.lab-console-page.sort-mode .loser-tree-scroll {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-gutter: stable;
+}
+
+.lab-console-page.sort-mode .run-grid {
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 7px;
+  padding: 1px 1px 4px;
+}
+
+.lab-console-page.sort-mode .run-segment {
+  flex: 0 0 auto;
+  min-width: 142px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--paper-strong);
+  box-shadow: none;
+}
+
+.lab-console-page.sort-mode .run-segment strong {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--paper-strong);
+  background: var(--green-deep);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 10px;
+}
+
+.lab-console-page.sort-mode .run-segment .run-records {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px;
+}
+
+.lab-console-page.sort-mode .run-segment span,
+.lab-console-page.sort-mode .external-output span {
+  min-width: 30px;
+  min-height: 28px;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--ink);
+  background: color-mix(in oklab, var(--paper-strong) 86%, var(--gold) 14%);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 12px;
+}
+
+.lab-console-page.sort-mode .run-segment span.is-consumed {
+  color: var(--muted);
+  background: var(--paper);
+  opacity: 0.46;
+  text-decoration: line-through;
+}
+
+.lab-console-page.sort-mode .run-segment span.is-head {
+  border: 2px solid var(--blue);
+  color: var(--blue);
+  background: color-mix(in oklab, var(--paper-strong) 82%, var(--blue) 18%);
+}
+
+.lab-console-page.sort-mode .run-segment span.is-active {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: color-mix(in oklab, var(--paper-strong) 76%, var(--blue) 24%);
+}
+
+.lab-console-page.sort-mode .run-segment span.is-winner {
+  border-color: var(--green);
+  color: var(--green-deep);
+  background: color-mix(in oklab, var(--paper-strong) 74%, var(--green) 26%);
+}
+
+.lab-console-page.sort-mode .run-segment.active {
+  border: 2px solid var(--blue);
+  transform: none;
+}
+
+.lab-console-page.sort-mode .run-segment.active strong { background: var(--blue); }
+
+.lab-console-page.sort-mode .run-segment.winner { border: 2px solid var(--green); }
+.lab-console-page.sort-mode .run-segment.winner strong { background: var(--green); }
+
+.lab-console-page.sort-mode .merge-buffer-row {
+  min-width: 560px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(128px, 1fr));
+  gap: 6px;
+}
+
+.lab-console-page.sort-mode .merge-buffer {
+  min-width: 0;
+  min-height: 76px;
+  align-content: center;
+  gap: 2px;
+  padding: 7px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  color: var(--ink);
+  background: color-mix(in oklab, var(--paper-strong) 88%, var(--blue) 12%);
+}
+
+.lab-console-page.sort-mode .merge-buffer strong {
+  color: var(--muted);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 10px;
+}
+
+.lab-console-page.sort-mode .merge-buffer span {
+  color: var(--blue);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 20px;
+  line-height: 1.1;
+}
+
+.lab-console-page.sort-mode .merge-buffer small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.lab-console-page.sort-mode .merge-buffer.active {
+  border: 2px solid var(--blue);
+  background: color-mix(in oklab, var(--paper-strong) 76%, var(--blue) 24%);
+  transform: none;
+}
+
+.lab-console-page.sort-mode .merge-buffer.winner {
+  border: 2px solid var(--green);
+  background: color-mix(in oklab, var(--paper-strong) 76%, var(--green) 24%);
+}
+
+.lab-console-page.sort-mode .merge-buffer.winner span { color: var(--green-deep); }
+
+.lab-console-page.sort-mode .merge-buffer.done,
+.lab-console-page.sort-mode .merge-buffer.placeholder,
+.lab-console-page.sort-mode .merge-buffer.empty {
+  border-style: dashed;
+  color: var(--muted);
+  background: var(--paper);
+  opacity: 1;
+}
+
+.lab-console-page.sort-mode .merge-buffer.done span,
+.lab-console-page.sort-mode .merge-buffer.placeholder span { color: var(--muted); }
+
+.lab-console-page.sort-mode .loser-tree-panel {
+  overflow: hidden;
+  padding: 0;
+}
+
+.lab-console-page.sort-mode .loser-tree-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-strong);
+  background: color-mix(in oklab, var(--paper-strong) 94%, var(--blue) 6%);
+}
+
+.lab-console-page.sort-mode .loser-tree-panel > header > div {
+  display: grid;
+  gap: 2px;
+}
+
+.lab-console-page.sort-mode .loser-tree-panel > header > div:last-child {
+  justify-items: end;
+  text-align: right;
+}
+
+.lab-console-page.sort-mode .loser-tree-panel > header span,
+.lab-console-page.sort-mode .loser-tree-panel > header small {
+  color: var(--muted);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 10px;
+}
+
+.lab-console-page.sort-mode .loser-tree-panel > header h4 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.lab-console-page.sort-mode .loser-tree-panel > header strong {
+  color: var(--blue);
+  font-size: 12px;
+}
+
+.lab-console-page.sort-mode .loser-tree-board {
+  position: relative;
+  width: 660px;
+  min-width: 660px;
+  height: 330px;
+  margin: 0 auto;
+  background:
+    linear-gradient(90deg, transparent 49.8%, var(--line) 50%, transparent 50.2%),
+    repeating-linear-gradient(0deg, transparent 0 54px, rgba(24, 36, 31, 0.045) 55px);
+}
+
+.lab-console-page.sort-mode .loser-tree-board svg {
+  position: absolute;
+  inset: 0;
+  width: 660px;
+  height: 330px;
+  overflow: visible;
+}
+
+.lab-console-page.sort-mode .loser-tree-edge {
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.lab-console-page.sort-mode .loser-tree-edge.is-path {
+  stroke: var(--blue);
+  stroke-width: 3;
+  stroke-dasharray: 7 4;
+  animation: loser-tree-path 210ms ease-out both;
+}
+
+.lab-console-page.sort-mode .loser-tree-node {
+  position: absolute;
+  z-index: 2;
+  width: 142px;
+  min-height: 58px;
+  display: grid;
+  gap: 2px;
+  align-content: center;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  color: var(--ink);
+  background: var(--paper-strong);
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
+
+.lab-console-page.sort-mode .loser-tree-node span,
+.lab-console-page.sort-mode .loser-tree-node small {
+  color: var(--muted);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.lab-console-page.sort-mode .loser-tree-node strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 12px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-loser {
+  border-color: var(--gold);
+  background: color-mix(in oklab, var(--paper-strong) 82%, var(--gold) 18%);
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-leaf {
+  width: 126px;
+  border-bottom: 3px solid var(--blue);
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-champion {
+  width: 174px;
+  border: 2px solid var(--green);
+  color: var(--green-deep);
+  background: color-mix(in oklab, var(--paper-strong) 74%, var(--green) 26%);
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-champion strong,
+.lab-console-page.sort-mode .loser-tree-node.is-winner strong { color: var(--green-deep); }
+
+.lab-console-page.sort-mode .loser-tree-node.is-winner {
+  border: 2px solid var(--green);
+  border-bottom-width: 3px;
+  background: color-mix(in oklab, var(--paper-strong) 76%, var(--green) 24%);
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-active {
+  border: 2px solid var(--blue);
+  background: color-mix(in oklab, var(--paper-strong) 76%, var(--blue) 24%);
+  animation: loser-tree-node-enter 190ms ease-out both;
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-leaf.is-winner.is-active {
+  border-color: var(--green);
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  background: color-mix(in oklab, var(--paper-strong) 76%, var(--green) 24%);
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-exhausted,
+.lab-console-page.sort-mode .loser-tree-node.is-placeholder {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  color: var(--muted);
+  background: var(--paper);
+}
+
+.lab-console-page.sort-mode .loser-tree-node.is-exhausted strong,
+.lab-console-page.sort-mode .loser-tree-node.is-placeholder strong { color: var(--muted); }
+
+.lab-console-page.sort-mode .loser-tree-trace {
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+}
+
+.lab-console-page.sort-mode .loser-tree-trace-row {
+  min-width: 570px;
+  display: grid;
+  grid-template-columns: minmax(220px, 1.5fr) minmax(110px, 0.7fr) minmax(160px, 1fr);
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-family: "SFMono-Regular", "Cascadia Code", monospace;
+  font-size: 10px;
+}
+
+.lab-console-page.sort-mode .loser-tree-trace-row:last-child { border-bottom: 0; }
+.lab-console-page.sort-mode .loser-tree-trace-row.is-current {
+  background: color-mix(in oklab, var(--paper-strong) 84%, var(--blue) 16%);
+}
+.lab-console-page.sort-mode .loser-tree-trace-row span { color: var(--muted); }
+.lab-console-page.sort-mode .loser-tree-trace-row strong { color: var(--blue); }
+.lab-console-page.sort-mode .loser-tree-trace-row em { color: var(--gold); font-style: normal; }
+.lab-console-page.sort-mode .loser-tree-trace-row.is-idle strong,
+.lab-console-page.sort-mode .loser-tree-trace-row.is-idle em { color: var(--muted); }
+
+.lab-console-page.sort-mode .loser-tree-note {
+  margin: 0;
+  padding: 7px 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  background: color-mix(in oklab, var(--paper-strong) 94%, var(--gold) 6%);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.lab-console-page.sort-mode .external-output {
+  min-height: 48px;
+  gap: 4px;
+  padding: 7px;
+  border: 1px dashed var(--gold);
+  border-radius: 0;
+  background: color-mix(in oklab, var(--paper-strong) 90%, var(--gold) 10%);
+}
+
+.lab-console-page.sort-mode .external-output span.is-latest {
+  border-color: var(--green);
+  color: var(--green-deep);
+}
+
+.lab-console-page.sort-mode .external-output span.is-new {
+  border: 2px solid var(--green);
+  color: var(--green-deep);
+  background: color-mix(in oklab, var(--paper-strong) 70%, var(--green) 30%);
+  animation: external-output-arrive 200ms ease-out both;
+}
+
+.lab-console-page.sort-mode .run-grid:focus-visible,
+.lab-console-page.sort-mode .merge-buffer-scroll:focus-visible,
+.lab-console-page.sort-mode .loser-tree-scroll:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.lab-console-page.sort-mode .merge-buffer.active {
+  animation: external-buffer-refill 180ms ease-out both;
+}
+
+@keyframes loser-tree-path {
+  from { stroke-dashoffset: 11; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes loser-tree-node-enter {
+  from { opacity: 0.58; transform: translate(-50%, -50%) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes external-output-arrive {
+  from { opacity: 0.45; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes external-buffer-refill {
+  from { background: var(--paper-strong); }
+  to { background: color-mix(in oklab, var(--paper-strong) 76%, var(--blue) 24%); }
+}
+
+@media (max-width: 620px) {
+  .lab-console-page.sort-mode .external-stage,
+  .lab-console-page.sort-mode .loser-tree-panel > header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .lab-console-page.sort-mode .external-stage span,
+  .lab-console-page.sort-mode .loser-tree-panel > header > div:last-child {
+    justify-items: start;
+    text-align: left;
+  }
+
+  .lab-console-page.sort-mode .external-visual > section { padding: 8px; }
+  .lab-console-page.sort-mode .loser-tree-panel { padding: 0; }
+  .lab-console-page.sort-mode .merge-buffer-row { min-width: 520px; }
+  .lab-console-page.sort-mode .loser-tree-trace-row {
+    min-width: 0;
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lab-console-page.sort-mode .loser-tree-edge.is-path,
+  .lab-console-page.sort-mode .loser-tree-node.is-active,
+  .lab-console-page.sort-mode .external-output span.is-new,
+  .lab-console-page.sort-mode .merge-buffer.active {
+    animation: none;
+  }
+}
