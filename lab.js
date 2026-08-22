@@ -7,8 +7,13 @@ const CO_ARITHMETIC = {
   productWidth: CO_ARITHMETIC_WIDTH * 2,
 };
 
-const EXTERNAL_INITIAL_RUN_SIZE = 3;
+const EXTERNAL_REPLACEMENT_CAPACITY = 3;
 const EXTERNAL_MERGE_WAY = 4;
+const EXTERNAL_MODES = Object.freeze({
+  replacement: "replacement",
+  optimal: "optimal",
+  loser: "loser",
+});
 
 const CO_SIMPLE_OPERATIONS = {
   add: { symbol: "+", label: "补码加法", shortLabel: "加法", inputA: "被加数 A", inputB: "加数 B", defaults: [3, 2], signed: true, action: "生成加法算式" },
@@ -689,6 +694,535 @@ function radixVisual(values, buckets, exp, activeBucket = -1, phase = "distribut
   return `<div class="radix-visual"><div class="radix-rule"><strong>${radixDigitLabel(exp)}</strong><span>桶号 = floor(key / ${exp}) mod 10</span><span>${phase === "collect" ? "按桶序稳定收集" : "保持原顺序分配入桶"}</span></div><div class="radix-source">${source}</div><div class="radix-buckets">${bucketHtml}</div><div class="radix-output"><strong>本轮收集结果</strong><div>${output}</div></div></div>`;
 }
 
+function externalCreateRecord(value, sourceIndex) {
+  return { id: `F${sourceIndex + 1}`, value, sourceIndex };
+}
+
+function externalCloneRecord(record) {
+  return record ? { ...record } : null;
+}
+
+function externalMakeRun(id, records) {
+  const stableRecords = records.map((record) => ({
+    id: record.id,
+    value: record.value,
+    sourceIndex: record.sourceIndex,
+  }));
+  return {
+    id,
+    label: id,
+    records: stableRecords,
+    values: stableRecords.map((record) => record.value),
+    weight: stableRecords.length,
+    order: Number(id.replace(/\D/g, "")) || 0,
+    originOrder: stableRecords.length ? Math.min(...stableRecords.map((record) => record.sourceIndex)) : Number.MAX_SAFE_INTEGER,
+  };
+}
+
+function externalCloneRun(run) {
+  return {
+    ...run,
+    records: run.records.map(externalCloneRecord),
+    values: [...run.values],
+  };
+}
+
+function externalReplacementSnapshot(state, detail) {
+  return {
+    ...detail,
+    input: state.input.map(externalCloneRecord),
+    readIndex: state.readIndex,
+    memory: state.memory.map(externalCloneRecord),
+    currentRun: state.currentRun.map(externalCloneRecord),
+    completedRuns: state.completedRuns.map(externalCloneRun),
+    runNumber: state.runNumber,
+    lastOutput: state.lastOutput,
+  };
+}
+
+function externalReplacementSelection(values, capacity = EXTERNAL_REPLACEMENT_CAPACITY) {
+  // 记录保留原文件位置，确保跨归并段遇到相等关键字时仍可稳定输出。
+  const state = {
+    input: values.map(externalCreateRecord),
+    readIndex: 0,
+    memory: Array(capacity).fill(null),
+    currentRun: [],
+    completedRuns: [],
+    runNumber: 1,
+    lastOutput: null,
+  };
+  const events = [];
+  const addEvent = (detail) => events.push(externalReplacementSnapshot(state, detail));
+
+  while (state.readIndex < state.input.length && state.readIndex < capacity) {
+    const slot = state.readIndex;
+    state.memory[slot] = {
+      ...state.input[state.readIndex],
+      slot,
+      frozen: false,
+    };
+    state.readIndex += 1;
+  }
+  addEvent({
+    phase: "load",
+    title: "置换选择：装入工作区",
+    text: `先顺序读入 ${Math.min(capacity, values.length)} 条记录。工作区只有 M=${capacity} 个槽，但生成的初始归并段可以比 M 更长。`,
+    formula: "只在“本段可用”的记录中选择最小值",
+  });
+
+  while (state.memory.some(Boolean)) {
+    const candidates = state.memory
+      .filter((record) => record && !record.frozen)
+      .sort((left, right) => left.value - right.value || left.sourceIndex - right.sourceIndex || left.slot - right.slot);
+
+    if (!candidates.length) {
+      const closedRun = externalMakeRun(`R${state.runNumber}`, state.currentRun);
+      addEvent({
+        phase: "close",
+        title: `置换选择：封口 ${closedRun.label}`,
+        text: `工作区仍有记录，但它们都因过小被冻结，不能继续接在 ${closedRun.label} 后面，因此当前段封口。`,
+        formula: `无可用记录 → ${closedRun.label} 完成，长度 = ${closedRun.weight}`,
+        closedRunId: closedRun.id,
+      });
+
+      state.completedRuns.push(closedRun);
+      state.currentRun = [];
+      state.lastOutput = null;
+      state.runNumber += 1;
+      state.memory = state.memory.map((record) => record ? { ...record, frozen: false } : null);
+      addEvent({
+        phase: "thaw",
+        title: `置换选择：解冻并开始 R${state.runNumber}`,
+        text: "上一段已经结束，所有冻结记录重新获得参赛资格，继续生成下一个初始归并段。",
+        formula: `新段开始：lastOut = 空，冻结标记全部清除`,
+      });
+      continue;
+    }
+
+    const selected = candidates[0];
+    state.memory[selected.slot] = null;
+    state.currentRun.push({
+      id: selected.id,
+      value: selected.value,
+      sourceIndex: selected.sourceIndex,
+    });
+    state.lastOutput = selected.value;
+    addEvent({
+      phase: "output",
+      title: `置换选择：输出 ${selected.value} 到 R${state.runNumber}`,
+      text: `未冻结记录中，${selected.value} 最小。它从槽 ${selected.slot + 1} 输出，成为当前段的新段尾。`,
+      formula: `min(本段可用记录) = ${selected.value}，lastOut = ${selected.value}`,
+      selected: externalCloneRecord(selected),
+      selectedSlot: selected.slot,
+    });
+
+    if (state.readIndex < state.input.length) {
+      const sourceRecord = state.input[state.readIndex];
+      // 补入值过小会破坏当前段的非递减顺序，只冻结到下一段，不丢弃记录。
+      const incoming = {
+        ...sourceRecord,
+        slot: selected.slot,
+        frozen: sourceRecord.value < state.lastOutput,
+      };
+      state.readIndex += 1;
+      state.memory[selected.slot] = incoming;
+      const decision = incoming.frozen ? "frozen" : "active";
+      addEvent({
+        phase: "refill",
+        title: `置换选择：补入 ${incoming.value}`,
+        text: incoming.frozen
+          ? `新记录 ${incoming.value} < 段尾 ${state.lastOutput}，若现在输出会破坏有序性，所以冻结到下一段。`
+          : `新记录 ${incoming.value} ≥ 段尾 ${state.lastOutput}，仍可接在当前段后面，继续参加本段选择。`,
+        formula: incoming.frozen
+          ? `${incoming.value} < ${state.lastOutput} → 冻结到 R${state.runNumber + 1}`
+          : `${incoming.value} ≥ ${state.lastOutput} → 留在 R${state.runNumber}`,
+        selected: externalCloneRecord(selected),
+        selectedSlot: selected.slot,
+        incoming: externalCloneRecord(incoming),
+        decision,
+      });
+    } else {
+      addEvent({
+        phase: "drain",
+        title: "置换选择：输入文件已读完",
+        text: `槽 ${selected.slot + 1} 不再补入记录；继续从工作区输出剩余的未冻结记录。`,
+        formula: "输入耗尽 → 空槽不再参赛",
+        selected: externalCloneRecord(selected),
+        selectedSlot: selected.slot,
+        decision: "empty",
+      });
+    }
+  }
+
+  if (state.currentRun.length) {
+    state.completedRuns.push(externalMakeRun(`R${state.runNumber}`, state.currentRun));
+    state.currentRun = [];
+  }
+  const fixedRunCount = Math.ceil(values.length / capacity);
+  addEvent({
+    phase: "done",
+    title: "置换选择完成",
+    text: `共生成 ${state.completedRuns.length} 个初始归并段：${state.completedRuns.map((run) => `${run.label}[${run.weight}]`).join("、")}。`,
+    formula: `置换选择 r=${state.completedRuns.length}；固定每 ${capacity} 条分段则 r=${fixedRunCount}`,
+  });
+
+  return {
+    input: state.input.map(externalCloneRecord),
+    runs: state.completedRuns.map(externalCloneRun),
+    events,
+    capacity,
+    fixedRunCount,
+  };
+}
+
+function replacementSelectionVisual(state) {
+  const currentInputIndex = state.phase === "refill" ? state.incoming?.sourceIndex : null;
+  const inputHtml = state.input.map((record, index) => {
+    const classes = [
+      "replacement-input-cell",
+      index < state.readIndex ? "is-read" : "",
+      index === currentInputIndex ? "is-current" : "",
+      index === state.readIndex ? "is-next" : "",
+    ].filter(Boolean).join(" ");
+    const status = index === currentInputIndex ? "刚读入" : index < state.readIndex ? "已读取" : index === state.readIndex ? "下一条" : "未读取";
+    return `<span class="${classes}"><small>F${index + 1}</small><strong>${escapeHtml(record.value)}</strong><em>${status}</em></span>`;
+  }).join("");
+
+  const slotHtml = state.memory.map((record, slot) => {
+    const isOutputGhost = state.phase === "output" && state.selectedSlot === slot;
+    const displayRecord = record || (isOutputGhost ? state.selected : null);
+    const isRefill = state.phase === "refill" && state.selectedSlot === slot;
+    const classes = [
+      "replacement-slot",
+      isOutputGhost ? "is-candidate" : "",
+      record?.frozen ? "is-frozen" : "",
+      isRefill ? "is-refill" : "",
+      !displayRecord ? "is-empty" : "",
+    ].filter(Boolean).join(" ");
+    const stateText = isOutputGhost
+      ? "刚输出到当前段"
+      : !record
+        ? "空槽，不参赛"
+        : record.frozen
+          ? `冻结到 R${state.runNumber + 1}`
+          : isRefill
+            ? "补入后仍可参赛"
+            : "本段可用";
+    return `<div class="${classes}"><div class="replacement-slot-head"><span>槽 ${slot + 1}</span><small>${stateText}</small></div><div class="replacement-slot-body">${displayRecord ? `<strong>${escapeHtml(displayRecord.value)}</strong><span>F${displayRecord.sourceIndex + 1}</span>` : `<strong>—</strong><span>EMPTY</span>`}</div></div>`;
+  }).join("");
+
+  const currentRunHtml = state.currentRun.length
+    ? state.currentRun.map((record, index) => `<span class="replacement-record ${index === state.currentRun.length - 1 ? "is-latest" : ""}">${escapeHtml(record.value)}</span>`).join("")
+    : `<em>等待本段输出</em>`;
+  const completedHtml = state.completedRuns.length
+    ? state.completedRuns.map((run) => `<div class="replacement-run-strip"><strong>${escapeHtml(run.label)} · len=${run.weight}</strong><div>${run.records.map((record) => `<span class="replacement-record">${escapeHtml(record.value)}</span>`).join("")}</div></div>`).join("")
+    : `<div class="replacement-run-strip is-empty"><strong>已完成归并段</strong><div><em>当前还没有封口的段</em></div></div>`;
+  const frozenCurrent = state.decision === "frozen";
+  const activeCurrent = state.decision === "active";
+  const memoryCount = state.memory.filter(Boolean).length;
+  const currentRunLabel = state.phase === "done"
+    ? "ALL RUNS · CLOSED"
+    : state.phase === "close"
+      ? `R${state.runNumber} · JUST CLOSED`
+      : `R${state.runNumber} · CURRENT`;
+
+  return `<div class="replacement-selection-visual">
+    <div class="external-stage replacement-stage"><strong>${escapeHtml(state.title)}</strong><span>输入 ${state.readIndex}/${state.input.length} · 工作区 ${memoryCount}/${state.memory.length} · 当前 R${state.runNumber}</span></div>
+    <section class="replacement-input-panel"><header><h4>顺序输入文件</h4><small>读指针只向右移动</small></header><div class="replacement-input-tape" tabindex="0" aria-label="顺序输入文件，可横向滚动">${inputHtml}</div></section>
+    <section class="replacement-workspace-panel"><header><h4>置换选择工作区</h4><small>M=${state.memory.length}，冻结项本段不参赛</small></header><div class="replacement-slots">${slotHtml}</div><div class="replacement-rules" aria-label="置换选择冻结规则">
+      <div class="replacement-rule ${activeCurrent ? "is-current" : ""}"><span>留在当前段</span><strong>y ≥ lastOut</strong><small>补入值不小于刚输出值</small></div>
+      <div class="replacement-rule ${frozenCurrent ? "is-current" : ""}"><span>冻结到下一段</span><strong>y &lt; lastOut</strong><small>否则会破坏段内递增</small></div>
+    </div></section>
+    <section class="replacement-runs-panel"><header><h4>初始归并段</h4><small>当前段动态增长，封口后写回磁盘</small></header><div class="replacement-current-run"><strong>${currentRunLabel}</strong><div>${currentRunHtml}</div></div><div class="replacement-run-list">${completedHtml}</div></section>
+  </div>`;
+}
+
+function externalOptimalDummyCount(runCount, mergeWay = EXTERNAL_MERGE_WAY) {
+  // k 叉最佳归并树必须满足 (叶子数 - 1) 能被 (k - 1) 整除。
+  if (runCount <= 1) return 0;
+  return ((mergeWay - 1) - ((runCount - 1) % (mergeWay - 1))) % (mergeWay - 1);
+}
+
+function externalSequentialMergeCost(runs, mergeWay = EXTERNAL_MERGE_WAY) {
+  let queue = runs.map((run) => run.weight);
+  let cost = 0;
+  while (queue.length > 1) {
+    const next = [];
+    for (let start = 0; start < queue.length; start += mergeWay) {
+      const group = queue.slice(start, start + mergeWay);
+      if (group.length === 1) {
+        next.push(group[0]);
+      } else {
+        const weight = group.reduce((sum, value) => sum + value, 0);
+        cost += weight;
+        next.push(weight);
+      }
+    }
+    queue = next;
+  }
+  return cost;
+}
+
+function externalBuildOptimalMergePlan(runs, mergeWay = EXTERNAL_MERGE_WAY) {
+  const nodes = runs.map((run, index) => ({
+    id: run.id,
+    label: run.label,
+    weight: run.weight,
+    order: index,
+    type: "run",
+    runId: run.id,
+    childrenIds: [],
+  }));
+  const dummyCount = externalOptimalDummyCount(runs.length, mergeWay);
+  let nextOrder = nodes.length;
+  for (let index = 0; index < dummyCount; index += 1) {
+    nodes.push({
+      id: `D${index + 1}`,
+      label: `D${index + 1}`,
+      weight: 0,
+      order: nextOrder,
+      type: "dummy",
+      runId: null,
+      childrenIds: [],
+    });
+    nextOrder += 1;
+  }
+
+  const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+  const sortQueue = (queue) => queue.sort((leftId, rightId) => {
+    const left = nodeMap.get(leftId);
+    const right = nodeMap.get(rightId);
+    return left.weight - right.weight || left.order - right.order;
+  });
+  const realIds = runs.map((run) => run.id);
+  const dummyIds = nodes.filter((node) => node.type === "dummy").map((node) => node.id);
+  let queue = sortQueue([...realIds, ...dummyIds]);
+  const visibleIds = new Set(realIds);
+  const events = [{
+    phase: "weights",
+    title: "最佳归并树：段长权值",
+    text: `把每个初始归并段的记录数作为叶子权值：${runs.map((run) => `${run.label}=${run.weight}`).join("，")}。权值越小，越应该先归并。`,
+    formula: "wi = |Ri|；目标是让 WPL = Σ(wi × depthi) 最小",
+    queue: sortQueue([...realIds]),
+    selectedIds: [],
+    visibleIds: [...visibleIds],
+    createdId: null,
+    cumulativeWpl: 0,
+  }];
+
+  dummyIds.forEach((id) => visibleIds.add(id));
+  events.push({
+    phase: "dummy",
+    title: dummyCount ? `最佳归并树：补入 ${dummyCount} 个虚段` : "最佳归并树：无需补虚段",
+    text: dummyCount
+      ? `四路归并要求叶子总数满足 (n−1) mod 3 = 0，因此补 ${dummyCount} 个权值为 0 的虚段。虚段只参与规划，不读写真实记录。`
+      : "当前叶子数已经能构成完整四叉归并树，不需要补权值为 0 的虚段。",
+    formula: `d = (3 − ((r−1) mod 3)) mod 3 = ${dummyCount}`,
+    queue: [...queue],
+    selectedIds: dummyIds,
+    visibleIds: [...visibleIds],
+    createdId: null,
+    cumulativeWpl: 0,
+  });
+
+  const merges = [];
+  let cumulativeWpl = 0;
+  while (queue.length > 1) {
+    // 每轮取最小的 k 个权值，父结点权值同时计入本轮 WPL。
+    sortQueue(queue);
+    const selectedIds = queue.slice(0, mergeWay);
+    const selectedNodes = selectedIds.map((id) => nodeMap.get(id));
+    const mergeIndex = merges.length + 1;
+    events.push({
+      phase: "select",
+      title: `最佳归并树：选择第 ${mergeIndex} 组`,
+      text: `从优先队列中取出权值最小的四项：${selectedNodes.map((node) => `${node.label}(${node.weight})`).join("、")}。`,
+      formula: `本组 = [${selectedNodes.map((node) => node.weight).join(", ")}]`,
+      queue: [...queue],
+      selectedIds: [...selectedIds],
+      visibleIds: [...visibleIds],
+      createdId: null,
+      cumulativeWpl,
+    });
+
+    queue = queue.slice(mergeWay);
+    const weight = selectedNodes.reduce((sum, node) => sum + node.weight, 0);
+    const outputId = `M${mergeIndex}`;
+    const parent = {
+      id: outputId,
+      label: outputId,
+      weight,
+      order: nextOrder,
+      type: "merge",
+      runId: null,
+      childrenIds: [...selectedIds],
+    };
+    nextOrder += 1;
+    nodes.push(parent);
+    nodeMap.set(outputId, parent);
+    visibleIds.add(outputId);
+    queue.push(outputId);
+    sortQueue(queue);
+    cumulativeWpl += weight;
+    const merge = {
+      index: mergeIndex,
+      childrenIds: [...selectedIds],
+      realChildIds: selectedNodes.filter((node) => node.weight > 0).map((node) => node.id),
+      outputId,
+      weight,
+      cumulativeWpl,
+    };
+    merges.push(merge);
+    events.push({
+      phase: "merge",
+      title: `最佳归并树：生成 ${outputId}`,
+      text: `四个孩子的权值相加得到 ${outputId}=${weight}，再放回优先队列；本次合并使 WPL 增加 ${weight}。`,
+      formula: `${selectedNodes.map((node) => node.weight).join(" + ")} = ${weight}；累计 WPL = ${cumulativeWpl}`,
+      queue: [...queue],
+      selectedIds: [...selectedIds, outputId],
+      visibleIds: [...visibleIds],
+      createdId: outputId,
+      cumulativeWpl,
+    });
+  }
+
+  const rootId = queue[0] || runs[0]?.id || null;
+  const baselineWpl = externalSequentialMergeCost(runs, mergeWay);
+  const mergeIo = cumulativeWpl * 2;
+  const savedIo = Math.max(0, (baselineWpl - cumulativeWpl) * 2);
+  events.push({
+    phase: "done",
+    title: "最佳归并树规划完成",
+    text: merges.length
+      ? `最佳 WPL=${cumulativeWpl}，归并阶段读写量为 2×WPL=${mergeIo}。相比按原顺序分组，少传输 ${savedIo} 条记录单位。`
+      : "只有一个初始归并段，不需要再做归并，WPL 和归并阶段读写量都为 0。",
+    formula: `WPL=${cumulativeWpl}；归并 I/O=${mergeIo}；顺序分组 I/O=${baselineWpl * 2}`,
+    queue: rootId ? [rootId] : [],
+    selectedIds: rootId ? [rootId] : [],
+    visibleIds: [...visibleIds],
+    createdId: rootId,
+    cumulativeWpl,
+  });
+
+  return {
+    nodes,
+    dummyCount,
+    merges,
+    rootId,
+    wpl: cumulativeWpl,
+    baselineWpl,
+    mergeIo,
+    savedIo,
+    events,
+  };
+}
+
+function externalOptimalTreeLayout(plan, event) {
+  if (!plan.rootId) return { positions: new Map(), width: 660, height: 180 };
+  const nodeMap = new Map(plan.nodes.map((node) => [node.id, node]));
+  const visibleIds = new Set(event.visibleIds || plan.nodes.map((node) => node.id));
+  const roots = (event.queue || [plan.rootId]).filter((id) => visibleIds.has(id));
+  const leafIds = [];
+  let maxDepth = 0;
+  const collectLeaves = (id, depth) => {
+    const node = nodeMap.get(id);
+    maxDepth = Math.max(maxDepth, depth);
+    const visibleChildren = node.childrenIds.filter((childId) => visibleIds.has(childId));
+    if (!visibleChildren.length) {
+      leafIds.push(id);
+      return;
+    }
+    visibleChildren.forEach((childId) => collectLeaves(childId, depth + 1));
+  };
+  roots.forEach((id) => collectLeaves(id, 0));
+  const width = Math.max(660, leafIds.length * 104 + 80);
+  const height = Math.max(180, (maxDepth + 1) * 92 + 48);
+  const positions = new Map();
+  let leafCursor = 0;
+  const place = (id, depth) => {
+    const node = nodeMap.get(id);
+    const visibleChildren = node.childrenIds.filter((childId) => visibleIds.has(childId));
+    let x;
+    if (!visibleChildren.length) {
+      const spacing = leafIds.length > 1 ? (width - 96) / (leafIds.length - 1) : 0;
+      x = leafIds.length > 1 ? 48 + leafCursor * spacing : width / 2;
+      leafCursor += 1;
+    } else {
+      const childPositions = visibleChildren.map((childId) => place(childId, depth + 1));
+      x = childPositions.reduce((sum, point) => sum + point.x, 0) / childPositions.length;
+    }
+    const point = { x, y: 38 + depth * 92 };
+    positions.set(id, point);
+    return point;
+  };
+  roots.forEach((id) => place(id, 0));
+  return { positions, width, height };
+}
+
+function optimalMergeTreeSvg(plan, event) {
+  if (!plan.rootId) return "";
+  const nodeMap = new Map(plan.nodes.map((node) => [node.id, node]));
+  const visibleIds = new Set(event.visibleIds || plan.nodes.map((node) => node.id));
+  const activeIds = new Set(event.selectedIds || []);
+  // 构造过程中按“当前森林”布局，避免在选取权值前提前泄露最终叶子深度。
+  const layout = externalOptimalTreeLayout(plan, event);
+  const edges = [];
+  plan.nodes.forEach((node) => {
+    if (!visibleIds.has(node.id)) return;
+    const parentPoint = layout.positions.get(node.id);
+    node.childrenIds.forEach((childId) => {
+      if (!visibleIds.has(childId)) return;
+      const childPoint = layout.positions.get(childId);
+      const active = activeIds.has(node.id) && activeIds.has(childId);
+      edges.push(`<line class="optimal-edge ${active ? "is-active" : ""}" x1="${parentPoint.x}" y1="${parentPoint.y + 21}" x2="${childPoint.x}" y2="${childPoint.y - 21}"></line>`);
+    });
+  });
+  const nodeHtml = plan.nodes.filter((node) => visibleIds.has(node.id)).map((node) => {
+    const point = layout.positions.get(node.id);
+    const classes = [
+      "optimal-node",
+      activeIds.has(node.id) ? "is-active" : "",
+      event.createdId === node.id ? "is-created" : "",
+      node.type === "dummy" ? "is-dummy" : "",
+    ].filter(Boolean).join(" ");
+    const typeLabel = node.type === "dummy" ? "虚段" : node.type === "merge" ? "父段" : "初始段";
+    return `<g class="${classes}" transform="translate(${point.x} ${point.y})"><rect x="-36" y="-22" width="72" height="44"></rect><text class="optimal-node-label" y="-4">${escapeHtml(node.label)}</text><text class="optimal-node-weight" y="13">w=${node.weight}</text><title>${escapeHtml(node.label)} · ${typeLabel} · 权值 ${node.weight}</title></g>`;
+  }).join("");
+  return `<svg class="optimal-merge-tree-svg" style="--optimal-tree-width:${layout.width}px" viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" role="img" aria-label="四叉最佳归并树">${edges.join("")}${nodeHtml}</svg>`;
+}
+
+function optimalMergeVisual(plan, event) {
+  const nodeMap = new Map(plan.nodes.map((node) => [node.id, node]));
+  const selectedIds = new Set(event.selectedIds || []);
+  const queueHtml = event.queue.length
+    ? event.queue.map((id) => {
+      const node = nodeMap.get(id);
+      const classes = [
+        "optimal-merge-chip",
+        selectedIds.has(id) ? "is-selected" : "",
+        event.createdId === id ? "is-created" : "",
+        node.type === "dummy" ? "is-dummy" : "",
+      ].filter(Boolean).join(" ");
+      return `<span class="${classes}"><small>${escapeHtml(node.label)}</small><strong>${node.weight}</strong><em>${node.type === "dummy" ? "虚段" : node.type === "merge" ? "父段" : "段长"}</em></span>`;
+    }).join("")
+    : `<em>队列为空</em>`;
+  const currentWpl = event.cumulativeWpl || 0;
+  const tree = optimalMergeTreeSvg(plan, event);
+
+  return `<div class="optimal-merge-visual">
+    <div class="external-stage optimal-merge-stage"><strong>${escapeHtml(event.title)}</strong><span>固定 ${EXTERNAL_MERGE_WAY} 路 · 虚段 ${plan.dummyCount} · 当前 WPL ${currentWpl}</span></div>
+    <section class="optimal-merge-queue-panel"><header><h4>最小优先队列</h4><small>每轮取权值最小的四项</small></header><div class="optimal-merge-queue" tabindex="0" aria-label="按权值升序排列的归并段">${queueHtml}</div></section>
+    <section class="optimal-merge-tree-panel"><header><h4>四叉最佳归并树</h4><small>叶子越深，被重复读写的次数越多</small></header><div class="optimal-merge-scroll" tabindex="0" aria-label="四叉最佳归并树，可横向滚动">${tree}</div></section>
+    <div class="optimal-merge-ledger">
+      <div class="optimal-ledger-item"><span>完整四叉条件</span><strong>(r+d−1) mod 3 = 0</strong><small>r=${plan.nodes.filter((node) => node.type === "run").length}，d=${plan.dummyCount}</small></div>
+      <div class="optimal-ledger-item is-emphasis"><span>当前累计 WPL</span><strong>${currentWpl}</strong><small>每生成一个父段就加其权值</small></div>
+      <div class="optimal-ledger-item"><span>当前归并 I/O</span><strong>2 × ${currentWpl} = ${currentWpl * 2}</strong><small>每层各读、写一次</small></div>
+      <div class="optimal-ledger-item"><span>顺序分组基线</span><strong>${plan.baselineWpl * 2}</strong><small>最佳计划最终节省 ${plan.savedIo}</small></div>
+    </div>
+    <p class="optimal-merge-note">权值 0 的虚段只补树形，不含记录、不产生 I/O；真正执行败者树时，对应空路显示为 +∞。</p>
+  </div>`;
+}
+
 function externalHeadText(head) {
   return !head || head.exhausted ? "+∞" : String(head.value);
 }
@@ -705,6 +1239,7 @@ function externalHeadSummary(head) {
 function externalCompareHeads(left, right) {
   if (left.exhausted !== right.exhausted) return left.exhausted ? 1 : -1;
   if (!left.exhausted && left.value !== right.value) return left.value - right.value;
+  if (!left.exhausted && left.sourceIndex !== right.sourceIndex) return left.sourceIndex - right.sourceIndex;
   if (left.placeholder !== right.placeholder) return left.placeholder ? 1 : -1;
   if (left.runOrder !== right.runOrder) return left.runOrder - right.runOrder;
   return left.slot - right.slot;
@@ -727,10 +1262,22 @@ function externalMatchReason(match, heads) {
   const left = heads[match.left];
   const right = heads[match.right];
   const winner = heads[match.winner];
+  if (left.exhausted && right.exhausted) {
+    return `两者都为哨兵 +∞，按固定路号由 ${externalHeadLabel(winner)} 继续向上`;
+  }
   if (externalHeadText(left) === externalHeadText(right)) {
-    return `两者同为 ${externalHeadText(left)}，按固定来源顺序由 ${externalHeadLabel(winner)} 继续向上`;
+    return `两者同为 ${externalHeadText(left)}，原文件位置 F${winner.sourceIndex + 1} 更靠前，由 ${externalHeadLabel(winner)} 继续向上`;
   }
   return `${externalHeadSummary(winner)} 更小，继续向上`;
+}
+
+function externalRunRecords(run) {
+  if (Array.isArray(run.records)) return run.records;
+  return (run.values || []).map((value, index) => ({
+    id: `${run.label || "R"}-${index + 1}`,
+    value,
+    sourceIndex: (run.originOrder || 0) * 1000 + index,
+  }));
 }
 
 function externalCreateHeads(group, pointers) {
@@ -741,18 +1288,24 @@ function externalCreateHeads(group, pointers) {
         slot,
         label: `空路 ${slot + 1}`,
         runOrder: Number.MAX_SAFE_INTEGER - EXTERNAL_MERGE_WAY + slot,
+        sourceIndex: Number.MAX_SAFE_INTEGER,
+        record: null,
         value: 0,
         exhausted: true,
         placeholder: true,
       };
     }
     const pointer = pointers[slot];
+    const records = externalRunRecords(run);
+    const record = pointer < records.length ? records[pointer] : null;
     return {
       slot,
       label: run.label,
       runOrder: run.originOrder,
-      value: pointer < run.values.length ? run.values[pointer] : 0,
-      exhausted: pointer >= run.values.length,
+      sourceIndex: record?.sourceIndex ?? Number.MAX_SAFE_INTEGER,
+      record,
+      value: record?.value ?? 0,
+      exhausted: !record,
       placeholder: false,
     };
   });
@@ -942,7 +1495,7 @@ function externalVisual({
     ? output.map((value, index) => `<span class="${index === highlightOutput ? "is-new" : index === output.length - 1 ? "is-latest" : ""}">${escapeHtml(value)}</span>`).join("")
     : `<em>等待 LS[0] 产生第一个胜者</em>`;
   const treeHtml = loserTree ? loserTreeVisual(loserTree) : "";
-  return `<div class="external-visual"><div class="external-stage"><strong>${escapeHtml(stage || "外部排序模拟")}</strong><span>${escapeHtml(stageMeta || `初始段长度=${EXTERNAL_INITIAL_RUN_SIZE} · 归并路数 k=${EXTERNAL_MERGE_WAY}`)}</span></div><section class="external-runs"><h4>磁盘归并段 <small>段内有序</small></h4><div class="run-grid" tabindex="0" aria-label="磁盘归并段，可横向滚动">${segmentHtml}</div></section><section class="external-buffers"><h4>四路输入缓冲区 <small>只装各段当前段头</small></h4><div class="merge-buffer-scroll" tabindex="0" aria-label="四路输入缓冲区，可横向滚动"><div class="merge-buffer-row">${bufferHtml}</div></div></section>${treeHtml}<section class="external-output-panel"><h4>输出缓冲区 <small>胜者依次写入</small></h4><div class="external-output">${outputHtml}</div></section></div>`;
+  return `<div class="external-visual"><div class="external-stage"><strong>${escapeHtml(stage || "外部排序模拟")}</strong><span>${escapeHtml(stageMeta || `置换工作区 M=${EXTERNAL_REPLACEMENT_CAPACITY} · 归并路数 k=${EXTERNAL_MERGE_WAY}`)}</span></div><section class="external-runs"><h4>磁盘归并段 <small>段内有序</small></h4><div class="run-grid" tabindex="0" aria-label="磁盘归并段，可横向滚动">${segmentHtml}</div></section><section class="external-buffers"><h4>四路输入缓冲区 <small>只装各段当前段头</small></h4><div class="merge-buffer-scroll" tabindex="0" aria-label="四路输入缓冲区，可横向滚动"><div class="merge-buffer-row">${bufferHtml}</div></div></section>${treeHtml}<section class="external-output-panel"><h4>输出缓冲区 <small>胜者依次写入</small></h4><div class="external-output">${outputHtml}</div></section></div>`;
 }
 
 function conceptVisual(cards) {
@@ -2860,6 +3413,1454 @@ class CoPerformanceLab extends CoBaseLab {
   }
 }
 
+const CO_SSD = Object.freeze({
+  chipCount: 4,
+  blocksPerChip: 2,
+  pagesPerBlock: 4,
+  pageBytes: 4096,
+  logicalPages: 8,
+  staticWearGap: 4,
+  gcFreePageThreshold: 8,
+  gcDemoFreePages: 4,
+});
+
+function coSsdPhysicalLabel(block, page) {
+  const chip = Math.floor(block / CO_SSD.blocksPerChip);
+  const localBlock = block % CO_SSD.blocksPerChip;
+  return `芯片${chip} / 块${localBlock} / 页${page}`;
+}
+
+function coSsdPage(logical, version = 1, state = "valid") {
+  return logical === null ? null : { logical, version, state };
+}
+
+function coSsdBlock(eraseCount, pages, state = "idle") {
+  return { eraseCount, pages, state };
+}
+
+function coSsdCloneBlocks(blocks) {
+  return blocks.map((block) => ({ ...block, pages: block.pages.map((page) => page ? { ...page } : null) }));
+}
+
+function coSsdMapping(blocks) {
+  const mapping = Array(CO_SSD.logicalPages).fill(null);
+  blocks.forEach((block, blockIndex) => {
+    block.pages.forEach((page, pageIndex) => {
+      // 背景页只用于表现空间压力，FTL 只展示本课堂例子中的 L0 到 L7。
+      if (Number.isInteger(page?.logical) && page.logical >= 0 && page.logical < CO_SSD.logicalPages && (page.state === "valid" || page.state === "selected" || page.state === "migrating")) {
+        mapping[page.logical] = { block: blockIndex, page: pageIndex, version: page.version };
+      }
+    });
+  });
+  return mapping;
+}
+
+function coSsdVisual(state) {
+  const mapping = coSsdMapping(state.blocks);
+  const ftlRows = mapping.map((target, logical) => {
+    const current = logical === state.focusLogical;
+    const targetLabel = target ? coSsdPhysicalLabel(target.block, target.page) : "未映射";
+    return `<tr class="${current ? "is-current" : ""}"><th>L${logical}</th><td>${escapeHtml(targetLabel)}</td><td>${target ? `v${target.version}` : "—"}</td></tr>`;
+  }).join("");
+  const chips = Array.from({ length: CO_SSD.chipCount }, (_, chip) => {
+    const blocks = Array.from({ length: CO_SSD.blocksPerChip }, (_, localBlock) => {
+      const blockIndex = chip * CO_SSD.blocksPerChip + localBlock;
+      const block = state.blocks[blockIndex];
+      const pages = block.pages.map((page, pageIndex) => {
+        const pageState = page?.state || (block.state === "erase-target" ? "erase-target-empty" : "free");
+        const label = page ? `L${page.logical} · v${page.version}` : "空闲";
+        const detail = pageState === "invalid" ? "旧版本，不能单独擦除" : pageState === "migrating" ? "正在迁移" : pageState === "programming" ? "正在编程，FTL 未切换" : pageState === "erase-target" ? "随整块一起擦除" : pageState === "erase-target-empty" ? "也被块命令覆盖" : pageState === "selected" ? "本步焦点" : page ? "有效数据" : "可直接编程";
+        return `<li class="co-ssd-page is-${pageState}" data-page="${blockIndex}-${pageIndex}"><span>页 ${pageIndex}</span><strong>${label}</strong><small>${detail}</small></li>`;
+      }).join("");
+      const stateLabel = {
+        victim: "GC 目标",
+        dynamic: "动态均衡候选",
+        "write-target": "新页写入块",
+        static: "冷数据所在块",
+        destination: "迁移目标",
+        "erase-target": "整块擦除中",
+        erased: "已回到空闲池",
+      }[block.state] || "正常块";
+      return `<section class="co-ssd-block is-${block.state}" data-state="${stateLabel}"><header><div><strong>块 ${localBlock}</strong><span>擦除计数 ${block.eraseCount}</span></div><em>${stateLabel}</em></header><ol>${pages}</ol><footer><span>擦除单位：整个块</span><strong>${CO_SSD.pagesPerBlock} 页同进同出</strong></footer></section>`;
+    }).join("");
+    return `<section class="co-ssd-chip ${state.focusChip === chip ? "is-current" : ""}"><header><span>NAND 芯片 ${chip}</span><strong>${CO_SSD.blocksPerChip} 块 / x8</strong></header>${blocks}</section>`;
+  }).join("");
+  const chain = state.chain.map((item, index) => `<div class="co-ssd-chain-step ${index === state.chainIndex ? "is-current" : index < state.chainIndex ? "is-done" : ""}"><b>${index + 1}</b><span>${escapeHtml(item)}</span></div>`).join("");
+  return `<article class="co-ssd-visual">
+    <header class="co-ssd-stage-head"><div><span>SSD 工作台 · ${escapeHtml(state.chapter)}</span><strong>${escapeHtml(state.heading)}</strong></div><p>${escapeHtml(state.subtitle)}</p></header>
+    <div class="co-ssd-signal-path" aria-label="主机逻辑页经过 FTL 到达 NAND 物理页的数据路径"><span>主机写入</span><b aria-hidden="true">→</b><strong>逻辑页 LPN</strong><b aria-hidden="true">→</b><strong>FTL 映射</strong><b aria-hidden="true">→</b><strong>芯片 / 块 / 页</strong><small>${escapeHtml(state.hostRequest)}</small></div>
+    <div class="co-ssd-workbench">
+      <section class="co-ssd-ftl-panel" aria-label="闪存翻译层映射表"><header><span>FTL 映射表</span><strong>逻辑页现在位于哪里</strong></header><table><thead><tr><th>逻辑页</th><th>物理位置</th><th>版本</th></tr></thead><tbody>${ftlRows}</tbody></table><p>主机只认 LPN。每次覆盖写后，FTL 改指向新页，旧页不再被读取。</p></section>
+      <section class="co-ssd-nand-panel" aria-label="四颗 NAND 闪存芯片"><header><div><span>NAND Flash 阵列</span><strong>${CO_SSD.chipCount} 颗芯片 · ${CO_SSD.chipCount * CO_SSD.blocksPerChip} 块 · ${CO_SSD.chipCount * CO_SSD.blocksPerChip * CO_SSD.pagesPerBlock} 页</strong></div><small>页可编程 · 块可擦除</small></header><div class="co-ssd-chip-grid">${chips}</div></section>
+    </div>
+    <section class="co-ssd-command-panel" aria-label="当前控制器命令"><header><span>这一拍控制器正在做什么</span><strong>${escapeHtml(state.command)}</strong></header><dl><div><dt>请求</dt><dd>${escapeHtml(state.hostRequest)}</dd></div><div><dt>动作</dt><dd>${escapeHtml(state.controllerAction)}</dd></div><div><dt>为什么</dt><dd>${escapeHtml(state.reason)}</dd></div></dl></section>
+    <footer class="co-ssd-operation-chain" aria-label="当前操作链">${chain}</footer>
+  </article>`;
+}
+
+function coSsdSnapshot({ chapter, heading, subtitle, command, hostRequest, controllerAction, reason, blocks, focusLogical = null, focusChip = null, chain, chainIndex }) {
+  return { chapter, heading, subtitle, command, hostRequest, controllerAction, reason, blocks: coSsdCloneBlocks(blocks), focusLogical, focusChip, chain, chainIndex };
+}
+
+class SsdLab extends CoBaseLab {
+  constructor() { super("等待 SSD 写入流程"); }
+
+  intro() {
+    const [firstStep] = this.run("overwrite");
+    this.lastSummary = "等待：从 L2 的一次覆盖写开始";
+    return firstStep;
+  }
+
+  run(mode = "overwrite") {
+    const scenario = ["overwrite", "gc", "dynamic", "static"].includes(mode) ? mode : "overwrite";
+    const base = [
+      coSsdBlock(1, [coSsdPage(0), coSsdPage(1), coSsdPage(2), coSsdPage(3)]),
+      coSsdBlock(5, [coSsdPage(4), coSsdPage(5), coSsdPage(6), null]),
+      coSsdBlock(3, [coSsdPage(7), null, null, null]),
+      coSsdBlock(7, [null, null, null, null]),
+      coSsdBlock(6, [null, null, null, null]),
+      coSsdBlock(8, [null, null, null, null]),
+      coSsdBlock(4, [null, null, null, null]),
+      coSsdBlock(9, [null, null, null, null]),
+    ];
+    const steps = [];
+    const writeChain = ["主机写 L2", "选择可写块", "新页编程", "切换 FTL 映射"];
+    steps.push(demoStep("覆盖写", "主机再次写入逻辑页 L2", "FTL 记录 L2 当前位于芯片 0 的块 0、页 2。这个页已经写过，NAND 不能在原页直接覆盖。", "覆盖写不是改原页，而是写新页并更新 FTL。", coSsdVisual(coSsdSnapshot({ chapter: "覆盖写", heading: "先找到 L2 的旧物理页", subtitle: "主机只写 L2；物理位置由 FTL 管理", command: "查找 FTL[L2]", hostRequest: "WRITE L2 · 新版本 v2 · 4KB", controllerAction: "查到：芯片 0 / 块 0 / 页 2", reason: "LPN 是主机地址；物理位置不直接暴露给主机", blocks: (() => { const blocks = coSsdCloneBlocks(base); blocks[0].pages[2].state = "selected"; return blocks; })(), focusLogical: 2, focusChip: 0, chain: writeChain, chainIndex: 0 }))));
+    steps.push(demoStep("动态均衡", "新数据优先写进擦除次数较少的可写块", "块 0 已满，不能再写；可写候选中，芯片 1 的块 0 擦除计数为 3，低于其他候选块，因此被选为热写目标。", "动态磨损均衡只决定新写入落点，不搬动已经很少变化的冷数据。", coSsdVisual(coSsdSnapshot({ chapter: "动态磨损均衡", heading: "选择芯片 1 的块 0 作为新页落点", subtitle: "旧 L2 仍有效，FTL 暂时不变", command: "选择可写块", hostRequest: "WRITE L2 · 新版本 v2", controllerAction: "候选擦除计数：3、4、5、6、7…；选择 3", reason: "所有候选都看擦除计数；优先使用计数较小且仍有空闲页的块", blocks: (() => { const blocks = coSsdCloneBlocks(base); blocks[2].state = "dynamic"; return blocks; })(), focusLogical: 2, focusChip: 1, chain: writeChain, chainIndex: 1 }))));
+    steps.push(demoStep("页编程", "先把新版本写进空闲页，旧映射暂时不动", "芯片 1 的块 0、页 1 原本空闲，可以写入 L2 的 v2。新页还在编程中，FTL 仍指向旧 L2，因此主机不会读到一半的新数据。", "先 PROGRAM 新页，再切换 FTL；覆盖写过程不能让 L2 暂时失去有效映射。", coSsdVisual(coSsdSnapshot({ chapter: "覆盖写", heading: "L2 v2 正在写入新的空闲页", subtitle: "此时旧 L2 仍是 FTL 指向的有效版本", command: "PROGRAM 新页", hostRequest: "WRITE L2 · v2", controllerAction: "编程芯片 1 / 块 0 / 页 1；FTL[L2] 仍指向旧页", reason: "先让新页可靠写好，才能安全替换旧映射", blocks: (() => { const blocks = coSsdCloneBlocks(base); blocks[2].pages[1] = coSsdPage(2, 2, "programming"); blocks[2].state = "dynamic"; return blocks; })(), focusLogical: 2, focusChip: 1, chain: writeChain, chainIndex: 2 }))));
+    steps.push(demoStep("FTL 切换", "新页写好后，FTL 先改指向 L2 v2", "FTL 已改为指向芯片 1 的块 0、页 1；旧 L2 的物理页仍保留在原块，下一步才把它标记为失效。", "先有新映射，再撤销旧映射；任何时刻 L2 都有完整可读版本。", coSsdVisual(coSsdSnapshot({ chapter: "覆盖写", heading: "FTL 已指向新页，旧页暂未物理清除", subtitle: "更新映射不等于执行擦除命令", command: "提交 FTL 映射", hostRequest: "WRITE L2 · v2", controllerAction: "FTL[L2] → 芯片 1 / 块 0 / 页 1", reason: "主机之后读取 L2 时，只会读到新版本 v2", blocks: (() => { const blocks = coSsdCloneBlocks(base); blocks[2].pages[1] = coSsdPage(2, 2, "selected"); blocks[2].state = "write-target"; return blocks; })(), focusLogical: 2, focusChip: 1, chain: writeChain, chainIndex: 3 }))));
+    steps.push(demoStep("旧页失效", "旧 L2 标为失效，但不会马上擦块", "旧 L2 不再被 FTL 指向，只是占据块内空间。当前仍有充足空闲页，因此控制器不触发垃圾回收，更不会立刻发送 ERASE 命令。", "产生失效页 ≠ 立即整块擦除；GC 只在空闲页紧张时独立触发。", coSsdVisual(coSsdSnapshot({ chapter: "覆盖写完成", heading: "旧 L2 等待未来回收，当前不执行 GC", subtitle: "写入结束：只更新 FTL 并留下一个失效页", command: "标记旧页失效", hostRequest: "WRITE L2 · v2", controllerAction: "旧页 → 失效；空闲页仍充足；不发送 ERASE", reason: "擦除单位是块，控制器会延后回收以减少无谓迁移", blocks: (() => { const blocks = coSsdCloneBlocks(base); blocks[0].pages[2].state = "invalid"; blocks[2].pages[1] = coSsdPage(2, 2, "selected"); blocks[2].state = "write-target"; return blocks; })(), focusLogical: 2, focusChip: 1, chain: [...writeChain, "标旧页失效"], chainIndex: 4 }))));
+
+    const gcBase = [
+      coSsdBlock(1, [coSsdPage(0), coSsdPage(1), coSsdPage(2, 1, "invalid"), coSsdPage(3)]),
+      // L2 的新版本已在别处有效，块 0 里的旧 L2 才能安全作为回收垃圾。
+      coSsdBlock(5, [coSsdPage(4), coSsdPage(5), coSsdPage(6), coSsdPage(2, 2)]),
+      coSsdBlock(3, [coSsdPage(7), coSsdPage(9), coSsdPage(10), coSsdPage(11)]),
+      coSsdBlock(7, [coSsdPage(12), coSsdPage(13), coSsdPage(14), coSsdPage(15)]),
+      coSsdBlock(6, [coSsdPage(16), coSsdPage(17), coSsdPage(18), coSsdPage(19)]),
+      coSsdBlock(8, [coSsdPage(20), coSsdPage(21), coSsdPage(22), coSsdPage(23)]),
+      coSsdBlock(4, [coSsdPage(24), coSsdPage(25), coSsdPage(26), coSsdPage(27)]),
+      coSsdBlock(9, [null, null, null, null]),
+    ];
+    const gcChain = ["空闲页告警", "选择回收块", "复制有效页", "擦除整个块", "返回空闲池"];
+    steps.push(demoStep("垃圾回收", "空闲页低于课堂警戒线，后台 GC 才启动", `这是一张独立的“空间紧张”快照：全盘只剩 ${CO_SSD.gcDemoFreePages} 个空闲页，低于课堂警戒线 ${CO_SSD.gcFreePageThreshold} 页。它不是刚才覆盖写的下一拍。`, `空闲页 ${CO_SSD.gcDemoFreePages} < 警戒线 ${CO_SSD.gcFreePageThreshold}，触发后台 GC。`, coSsdVisual(coSsdSnapshot({ chapter: "垃圾回收", heading: "空闲页紧张，控制器开始准备回收", subtitle: "只有空间压力出现时，控制器才需要回收整个块", command: "检测空闲页余量", hostRequest: "后台垃圾回收", controllerAction: `空闲页 ${CO_SSD.gcDemoFreePages} < 警戒线 ${CO_SSD.gcFreePageThreshold}`, reason: "先回收出可写空间，避免后续主机写入无页可用", blocks: gcBase, focusLogical: null, focusChip: null, chain: gcChain, chainIndex: 0 }))));
+    steps.push(demoStep("垃圾回收", "选择含失效页的块 0 作为回收目标", "块 0 内有 1 个失效页和 3 个有效页。块是擦除单位，控制器必须先迁走 L0、L1、L3，不能只删旧 L2。", "垃圾回收必须遵守：复制有效页 → 整块擦除 → 获得空闲块。", coSsdVisual(coSsdSnapshot({ chapter: "垃圾回收", heading: "选择芯片 0 的块 0 作为回收目标", subtitle: "块内失效页越多，迁移越少；但有效页一个也不能丢", command: "选择 GC 目标", hostRequest: "后台垃圾回收", controllerAction: "块 0：3 个有效页 + 1 个失效页", reason: "失效页不能单独擦，且块内仍有有效数据", blocks: (() => { const blocks = coSsdCloneBlocks(gcBase); blocks[0].state = "victim"; return blocks; })(), focusLogical: 2, focusChip: 0, chain: gcChain, chainIndex: 1 }))));
+    steps.push(demoStep("有效页迁移", "先复制 L0、L1、L3；不复制失效的旧 L2", "三个有效页被写入空闲块的页 0、1、2，FTL 逐项改指向新位置。旧 L2 已失效，不复制也不会丢失最新数据。", "GC 只搬 FTL 仍指向的有效页；失效页是被回收掉的空间。", coSsdVisual(coSsdSnapshot({ chapter: "垃圾回收", heading: "三个有效页迁出，旧 L2 留在原块", subtitle: "迁移的数据量就是垃圾回收的额外写入成本", command: "复制有效页", hostRequest: "后台垃圾回收", controllerAction: "复制 L0、L1、L3；FTL 改指向空闲块", reason: "只有整块内不再有有效数据时，才能安全擦除", blocks: (() => { const blocks = coSsdCloneBlocks(gcBase); blocks[0].state = "victim"; blocks[0].pages[0].state = "migrating"; blocks[0].pages[1].state = "migrating"; blocks[0].pages[3].state = "migrating"; blocks[7].pages[0] = coSsdPage(0, 1, "migrating"); blocks[7].pages[1] = coSsdPage(1, 1, "migrating"); blocks[7].pages[2] = coSsdPage(3, 1, "migrating"); blocks[7].state = "destination"; return blocks; })(), focusLogical: 0, focusChip: 3, chain: gcChain, chainIndex: 2 }))));
+    steps.push(demoStep("整块擦除", "ERASE 命令选中块 0 的全部 4 页", "现在块 0 已经没有有效数据。擦除命令的目标是整个块，页 0 到页 3 同时进入擦除状态，不能只选择其中的旧 L2。", "擦除单位 = Block；一次擦除覆盖块内全部页。", coSsdVisual(coSsdSnapshot({ chapter: "整块擦除", heading: "块 0 的 4 个页被同时选中擦除", subtitle: "先看清楚：这不是“删除一页”，而是一个块级命令", command: "ERASE 块 0", hostRequest: "后台垃圾回收", controllerAction: "选中芯片 0 的块 0：页 0、1、2、3 一起擦除", reason: "NAND 不能以页为单位清空已写数据", blocks: (() => { const blocks = coSsdCloneBlocks(gcBase); blocks[0].state = "erase-target"; blocks[0].pages = blocks[0].pages.map((page) => page ? { ...page, state: "erase-target" } : null); blocks[7].pages[0] = coSsdPage(0); blocks[7].pages[1] = coSsdPage(1); blocks[7].pages[2] = coSsdPage(3); blocks[7].state = "destination"; return blocks; })(), focusLogical: null, focusChip: 0, chain: gcChain, chainIndex: 3 }))));
+    steps.push(demoStep("整块擦除", "块 0 的四个页同时回到空闲状态", "擦除完成后，块 0 的页 0 到页 3 均为空闲，擦除计数从 1 增加到 2。它重新进入空闲块池，之后可再次分配写入。", "ERASE(块 0) ⇒ 4 页全部空闲；擦除计数 1 → 2。", coSsdVisual(coSsdSnapshot({ chapter: "整块擦除完成", heading: "块 0 已清空，成为可重写的空闲块", subtitle: "GC 在空间紧张时通过整块擦除真正释放空间", command: "ERASE 完成", hostRequest: "后台垃圾回收", controllerAction: "块 0：4 页全部空闲；擦除计数 1 → 2", reason: "有效页已经迁出，整块擦除不会损失最新数据", blocks: (() => { const blocks = coSsdCloneBlocks(gcBase); blocks[0] = coSsdBlock(2, [null, null, null, null], "erased"); blocks[7].pages[0] = coSsdPage(0); blocks[7].pages[1] = coSsdPage(1); blocks[7].pages[2] = coSsdPage(3); blocks[7].state = "destination"; return blocks; })(), focusLogical: null, focusChip: 0, chain: gcChain, chainIndex: 4 }))));
+
+    const staticBlocks = [
+      coSsdBlock(2, [coSsdPage(7), null, null, null]),
+      coSsdBlock(5, [coSsdPage(0), coSsdPage(1), coSsdPage(4), coSsdPage(5)]),
+      coSsdBlock(6, [coSsdPage(2, 2), coSsdPage(3), coSsdPage(6), null]),
+      coSsdBlock(8, [null, null, null, null]),
+      coSsdBlock(7, [null, null, null, null]),
+      coSsdBlock(9, [null, null, null, null]),
+      coSsdBlock(4, [null, null, null, null]),
+      coSsdBlock(10, [null, null, null, null]),
+    ];
+    const staticChain = ["检测磨损差", "识别冷数据", "迁移冷数据", "释放低磨损块", "留给热写"];
+    steps.push(demoStep("静态均衡", "冷数据占住了低擦除块，动态均衡解决不了", "芯片 0 的块 0 擦除计数只有 2，却长期存着几乎不改写的 L7；芯片 1 的块 1 已经擦了 8 次。新写只能在空闲页里选，无法自动移动这份冷数据。", `静态均衡在擦除次数差达到 ${CO_SSD.staticWearGap} 次以上时，主动迁走冷数据。`, coSsdVisual(coSsdSnapshot({ chapter: "静态磨损均衡", heading: "L7 很冷，却占着擦除次数最低的块 0", subtitle: "这就是只做动态均衡仍会产生磨损不均的原因", command: "扫描擦除计数", hostRequest: "后台静态均衡", controllerAction: "芯片 0 的块 0 = 2 次；芯片 1 的块 1 = 8 次；差值 6 次", reason: "L7 很少改写，块 0 因而长期得不到重新分配", blocks: (() => { const blocks = coSsdCloneBlocks(staticBlocks); blocks[0].state = "static"; blocks[3].state = "destination"; return blocks; })(), focusLogical: 7, focusChip: 0, chain: staticChain, chainIndex: 1 }))));
+    steps.push(demoStep("静态均衡", "先迁出冷 L7，再把低擦除块交给未来热写", "控制器把 L7 复制到擦除次数较高但可用的芯片 1、块 1，然后更新 FTL。迁移后，块 0 就可以进入整块擦除流程。", "静态均衡的关键是主动移动冷数据，而不只是给新写挑位置。", coSsdVisual(coSsdSnapshot({ chapter: "静态磨损均衡", heading: "冷 L7 正在迁出低擦除块 0", subtitle: "腾出低擦除块，让它接收以后频繁写入的热数据", command: "迁移冷数据", hostRequest: "后台静态均衡", controllerAction: "L7：芯片 0 / 块 0 / 页 0 → 芯片 1 / 块 1 / 页 0", reason: "释放擦除次数较低的块，缩小未来磨损差", blocks: (() => { const blocks = coSsdCloneBlocks(staticBlocks); blocks[0].state = "static"; blocks[0].pages[0].state = "migrating"; blocks[3].pages[0] = coSsdPage(7, 1, "migrating"); blocks[3].state = "destination"; return blocks; })(), focusLogical: 7, focusChip: 1, chain: staticChain, chainIndex: 2 }))));
+    steps.push(demoStep("静态均衡", "冷数据迁出后，块 0 的 4 个页一起进入擦除", "静态均衡也不能跳过 NAND 的物理限制。L7 已迁出，控制器仍然下达块级 ERASE 命令，让块 0 的页 0 到页 3 同时被擦除。", "无论是 GC 还是静态均衡，已写空间都只能按整个块释放。", coSsdVisual(coSsdSnapshot({ chapter: "静态磨损均衡", heading: "释放低擦除块，仍然是一次整块擦除", subtitle: "页 0、1、2、3 一起被选择，不存在“只擦冷 L7”", command: "ERASE 块 0", hostRequest: "后台静态均衡", controllerAction: "选中芯片 0 的块 0：页 0、1、2、3 一起擦除", reason: "迁走冷 L7 后，块 0 才没有有效数据", blocks: (() => { const blocks = coSsdCloneBlocks(staticBlocks); blocks[0].state = "erase-target"; blocks[0].pages = blocks[0].pages.map((page) => page ? { ...page, state: "erase-target" } : null); blocks[3].pages[0] = coSsdPage(7, 1, "selected"); blocks[3].state = "destination"; return blocks; })(), focusLogical: 7, focusChip: 0, chain: staticChain, chainIndex: 3 }))));
+    steps.push(demoStep("静态均衡", "块 0 清空后，重新加入未来热写的空闲池", "块 0 的 4 页同时回到空闲状态，擦除计数从 2 变为 3。低擦除块被释放，后续热点写入会优先使用它，使各块擦除次数逐渐接近。", "静态均衡：迁冷数据 → 整块擦除低擦除块 → 交给未来热写。", coSsdVisual(coSsdSnapshot({ chapter: "静态磨损均衡", heading: "块 0 已清空，准备承接以后的热写", subtitle: "目的不是加速冷 L7，而是缩小所有块的擦除次数差", command: "ERASE 完成", hostRequest: "后台静态均衡", controllerAction: "页 0、1、2、3 全部清空；擦除计数 2 → 3", reason: "冷数据已迁出，低擦除块现在可安全复用", blocks: (() => { const blocks = coSsdCloneBlocks(staticBlocks); blocks[0] = coSsdBlock(3, [null, null, null, null], "erased"); blocks[3].pages[0] = coSsdPage(7, 1, "selected"); blocks[3].state = "destination"; return blocks; })(), focusLogical: 7, focusChip: 0, chain: staticChain, chainIndex: 4 }))));
+
+    const dynamicIntro = demoStep("动态均衡", "接收对 L2 的新写请求", "这是动态均衡自己的独立快照。控制器先确认 L2 的旧页仍然有效，再比较所有可写块的擦除次数，为新版本选择较低磨损的落点。", "动态均衡只决定本次新写的位置；不会因为这次写入直接触发 GC。", coSsdVisual(coSsdSnapshot({ chapter: "动态磨损均衡", heading: "为 L2 v2 准备一次新的低磨损写入", subtitle: "从独立的初始状态开始比较可写块", command: "接收 WRITE L2", hostRequest: "WRITE L2 · 新版本 v2", controllerAction: "旧页：芯片 0 / 块 0 / 页 2；准备选择新落点", reason: "NAND 已编程页不能覆盖，且控制器要分散各块的擦除次数", blocks: (() => { const blocks = coSsdCloneBlocks(base); blocks[0].pages[2].state = "selected"; return blocks; })(), focusLogical: 2, focusChip: 0, chain: writeChain, chainIndex: 0 })));
+    const staticIntro = demoStep("静态均衡", "先检测各块擦除次数是否长期失衡", `这是一张独立的后台快照。块 0 只擦除 2 次、块 1 已擦除 8 次，差值为 6 次，超过课堂阈值 ${CO_SSD.staticWearGap} 次。`, `擦除次数差 6 ≥ ${CO_SSD.staticWearGap}，需要检查低磨损块是否被冷数据占用。`, coSsdVisual(coSsdSnapshot({ chapter: "静态磨损均衡", heading: "控制器发现擦除次数存在明显差距", subtitle: "静态均衡处理的是长期不改写的数据造成的失衡", command: "扫描擦除计数", hostRequest: "后台静态均衡", controllerAction: "最低 2 次；最高 8 次；差值 6 次", reason: "仅给新写选址无法释放被冷数据长期占住的低磨损块", blocks: (() => { const blocks = coSsdCloneBlocks(staticBlocks); blocks[0].state = "static"; return blocks; })(), focusLogical: null, focusChip: 0, chain: staticChain, chainIndex: 0 })));
+    const selected = scenario === "overwrite" ? [steps[0], steps[2], steps[3], steps[4]] : scenario === "gc" ? steps.slice(5, 10) : scenario === "dynamic" ? [dynamicIntro, ...steps.slice(1, 5)] : [staticIntro, ...steps.slice(-4)];
+    this.lastSummary = scenario === "static" ? "静态均衡：迁冷数据后整块擦除" : scenario === "dynamic" ? "动态均衡：新写优先选择较少擦除的块" : scenario === "gc" ? "垃圾回收：空闲页紧张时迁移有效页再整块擦除" : "覆盖写：旧页失效，但当前不执行整块擦除";
+    return selected;
+  }
+}
+
+const CO_CACHE_MAPPING = Object.freeze({
+  addressBits: 16,
+  mainMemoryBytes: 64 * 1024,
+  cacheBytes: 64,
+  blockBytes: 16,
+  lineCount: 4,
+  setCount: 2,
+  setWays: 2,
+  addresses: Object.freeze([0x0020, 0x0060, 0x0024]),
+});
+
+const CO_CACHE_MAPPING_MODES = Object.freeze({
+  direct: Object.freeze({
+    label: "直接映射",
+    shortLabel: "一块只能去一行",
+    tagBits: 10,
+    indexBits: 2,
+    indexLabel: "行号",
+    rule: "Cache 行号 = 主存块号 mod 4",
+    scope: "只比较唯一候选行",
+  }),
+  set: Object.freeze({
+    label: "2 路组相联",
+    shortLabel: "一块先定组，再选两路",
+    tagBits: 11,
+    indexBits: 1,
+    indexLabel: "组号",
+    rule: "Cache 组号 = 主存块号 mod 2",
+    scope: "只比较目标组内的 2 路",
+  }),
+  full: Object.freeze({
+    label: "全相联映射",
+    shortLabel: "一块可以进入任意行",
+    tagBits: 12,
+    indexBits: 0,
+    indexLabel: "",
+    rule: "没有行号或组号，主存块可放入任意空行",
+    scope: "同时比较全部 4 行的 Tag",
+  }),
+});
+
+function coCacheMappingHex(value, width = 4) {
+  return `0x${Math.trunc(value).toString(16).toUpperCase().padStart(width, "0")}`;
+}
+
+function coCacheMappingPlainAddress(value) {
+  return `地址 ${Math.trunc(value)}（${coCacheMappingHex(value)}）`;
+}
+
+function coCacheMappingAddress(mode, address) {
+  const config = CO_CACHE_MAPPING_MODES[mode];
+  const block = Math.floor(address / CO_CACHE_MAPPING.blockBytes);
+  const offset = address % CO_CACHE_MAPPING.blockBytes;
+  const indexBase = mode === "direct" ? CO_CACHE_MAPPING.lineCount : mode === "set" ? CO_CACHE_MAPPING.setCount : 1;
+  const index = config.indexBits ? block % indexBase : null;
+  const tag = Math.floor(block / indexBase);
+  const bits = address.toString(2).padStart(CO_CACHE_MAPPING.addressBits, "0");
+  return {
+    address,
+    hex: coCacheMappingHex(address),
+    bits,
+    block,
+    offset,
+    index,
+    tag,
+    tagText: tag.toString(2).padStart(config.tagBits, "0"),
+    indexText: config.indexBits ? index.toString(2).padStart(config.indexBits, "0") : "",
+    offsetText: offset.toString(2).padStart(4, "0"),
+  };
+}
+
+function coCacheMappingEmptyLines(mode) {
+  return Array.from({ length: CO_CACHE_MAPPING.lineCount }, (_, line) => ({
+    line,
+    set: mode === "set" ? Math.floor(line / CO_CACHE_MAPPING.setWays) : mode === "full" ? 0 : line,
+    way: mode === "set" ? line % CO_CACHE_MAPPING.setWays : line,
+    valid: false,
+    tag: null,
+    block: null,
+  }));
+}
+
+function coCacheMappingCandidateLines(mode, decoded) {
+  if (mode === "direct") return [decoded.index];
+  if (mode === "set") {
+    const firstLine = decoded.index * CO_CACHE_MAPPING.setWays;
+    return [firstLine, firstLine + 1];
+  }
+  return Array.from({ length: CO_CACHE_MAPPING.lineCount }, (_, line) => line);
+}
+
+function coCacheMappingLoad(lines, mode, decoded, targetLine) {
+  const next = lines.map((line) => ({ ...line }));
+  next[targetLine] = {
+    ...next[targetLine],
+    valid: true,
+    tag: decoded.tag,
+    block: decoded.block,
+  };
+  return next;
+}
+
+function coCacheMappingLineName(mode, line) {
+  if (mode === "direct") return `Cache 行 ${line.line}`;
+  if (mode === "set") return `组 ${line.set} · 路 ${line.way}`;
+  return `Cache 行 ${line.line}`;
+}
+
+function coCacheMappingFieldMarkup(state, decoded) {
+  const config = CO_CACHE_MAPPING_MODES[state.mode];
+  const fields = [
+    { name: "Tag", bits: config.tagBits, value: decoded.tagText, kind: "tag" },
+    ...(config.indexBits ? [{ name: config.indexLabel, bits: config.indexBits, value: decoded.indexText, kind: "index" }] : []),
+    { name: "块内偏移", bits: 4, value: decoded.offsetText, kind: "offset" },
+  ];
+  return fields.map((field) => `<div class="co-cache-map-field is-${field.kind}" style="--field-bits:${field.bits}"><span>${escapeHtml(field.name)} · ${field.bits} 位</span><code>${escapeHtml(field.value)}</code></div>`).join("");
+}
+
+function coCacheMappingMemoryMarkup(state) {
+  const visibleBlocks = [0, 1, 2, 3, 4, 5, 6, 7];
+  return visibleBlocks.map((block) => {
+    const start = block * CO_CACHE_MAPPING.blockBytes;
+    const active = state.memoryBlock === block;
+    const moving = state.phase === "load" && active;
+    return `<li class="${active ? "is-active" : ""} ${moving ? "is-moving" : ""}"><span>主存块 ${block}</span><strong>第 ${start}～${start + CO_CACHE_MAPPING.blockBytes - 1} 字节</strong><code>十六进制：${coCacheMappingHex(start)}～${coCacheMappingHex(start + CO_CACHE_MAPPING.blockBytes - 1)}</code><small>${CO_CACHE_MAPPING.blockBytes}B</small></li>`;
+  }).join("");
+}
+
+function coCacheMappingCacheMarkup(state) {
+  const decoded = state.decoded;
+  return state.lines.map((line) => {
+    const candidate = state.candidates.includes(line.line);
+    const tagMatch = Boolean(candidate && decoded && line.valid && line.tag === decoded.tag);
+    const tagConflict = Boolean(candidate && decoded && line.valid && line.tag !== decoded.tag);
+    const loading = state.phase === "load" && state.targetLine === line.line;
+    const classes = [
+      line.valid ? "is-valid" : "is-empty",
+      candidate ? "is-candidate" : "",
+      tagMatch ? "is-hit" : "",
+      tagConflict ? "is-conflict" : "",
+      loading ? "is-loading" : "",
+    ].filter(Boolean).join(" ");
+    const tagBits = line.valid ? line.tag.toString(2).padStart(CO_CACHE_MAPPING_MODES[state.mode].tagBits, "0") : "—";
+    const blockRange = line.valid ? `${coCacheMappingHex(line.block * CO_CACHE_MAPPING.blockBytes)}–${coCacheMappingHex((line.block + 1) * CO_CACHE_MAPPING.blockBytes - 1)}` : "等待装入";
+    const compareText = loading
+      ? `正在装入主存块 ${line.block}`
+      : tagMatch
+        ? "Tag 相同，命中"
+        : tagConflict
+          ? `Tag 不同：当前是块 ${line.block}`
+          : candidate
+            ? "候选位置为空"
+            : "本次不比较";
+    return `<li class="co-cache-map-line ${classes}">
+      <header><strong>${escapeHtml(coCacheMappingLineName(state.mode, line))}</strong><em>${escapeHtml(compareText)}</em></header>
+      <div class="co-cache-map-line-meta"><span><b>V</b>${line.valid ? "1" : "0"}</span><span><b>Tag</b><code>${escapeHtml(tagBits)}</code></span><span><b>主存块</b>${line.valid ? line.block : "—"}</span></div>
+      <div class="co-cache-map-data"><i></i><i></i><i></i><i></i><strong>${escapeHtml(blockRange)}</strong><small>整行保存 ${CO_CACHE_MAPPING.blockBytes}B 数据块</small></div>
+    </li>`;
+  }).join("");
+}
+
+function coCacheMappingLedger(state) {
+  return CO_CACHE_MAPPING.addresses.map((address, index) => {
+    const decoded = coCacheMappingAddress(state.mode, address);
+    const visible = index < state.revealedAccesses;
+    const current = index === state.accessIndex;
+    let result = "尚未访问";
+    if (visible) {
+      result = index < 2 ? "未命中 · 调入整块" : state.mode === "direct" ? "未命中 · 块 2 已被替换" : "命中 · 块 2 仍在 Cache";
+    } else if (current) {
+      result = "正在比较 Tag";
+    }
+    return `<li class="${current ? "is-current" : ""} ${visible ? "is-visible" : ""}"><span>访问 ${index + 1}</span><code>地址 ${address}</code><small>${coCacheMappingHex(address)} · 主存块 ${decoded.block} · 偏移 ${decoded.offset}</small><strong>${escapeHtml(result)}</strong></li>`;
+  }).join("");
+}
+
+function coCacheMappingVisual(state) {
+  const config = CO_CACHE_MAPPING_MODES[state.mode];
+  const decoded = state.decoded || coCacheMappingAddress(state.mode, CO_CACHE_MAPPING.addresses[0]);
+  const resultClass = state.result === "hit" ? "is-hit" : state.result === "miss" ? "is-miss" : "is-checking";
+  const resultLabel = state.result === "hit" ? "命中 HIT" : state.result === "miss" ? "未命中 MISS" : state.phase === "load" ? "搬入 16B 数据块" : "正在定位";
+  const compareLabel = state.phase === "load"
+    ? `主存块 ${state.memoryBlock} 的 ${CO_CACHE_MAPPING.blockBytes}B 数据正在整体搬入 Cache`
+    : state.candidates.length
+      ? `${config.scope}：${state.candidates.map((line) => coCacheMappingLineName(state.mode, state.lines[line])).join("、")}`
+      : "先按地址格式拆出 Tag、索引和块内偏移";
+  return `<article class="co-cache-map-visual">
+    <header class="co-cache-map-stage-head"><div><span>固定课堂模型</span><strong>${escapeHtml(config.label)}</strong><small>${escapeHtml(config.shortLabel)}</small></div><p>${escapeHtml(config.rule)}</p><b class="${resultClass}">${escapeHtml(resultLabel)}</b></header>
+    <section class="co-cache-map-address" aria-label="16 位地址字段拆分">
+      <header><div><span>CPU 发出 16 位字节地址</span><strong>地址 ${decoded.address}</strong><small>十六进制写作 ${escapeHtml(decoded.hex)}</small></div><code>${escapeHtml(decoded.bits)}</code></header>
+      <div class="co-cache-map-field-grid">${coCacheMappingFieldMarkup(state, decoded)}</div>
+      <footer><span>先除以 ${CO_CACHE_MAPPING.blockBytes} 找主存块</span><strong>块号 ${decoded.block}</strong><i>+</i><strong>块内偏移 ${decoded.offset}</strong></footer>
+    </section>
+    <div class="co-cache-map-workbench">
+      <section class="co-cache-map-memory"><header><span>主存 · ${CO_CACHE_MAPPING.mainMemoryBytes / 1024}KB</span><strong>按 ${CO_CACHE_MAPPING.blockBytes}B 分块</strong></header><ol>${coCacheMappingMemoryMarkup(state)}</ol><footer><strong>怎么看：</strong>“第 0～15 字节”就是第一个数据块；<code>0x</code> 只表示后面的数字采用十六进制。完整主存共有 ${CO_CACHE_MAPPING.mainMemoryBytes / CO_CACHE_MAPPING.blockBytes} 块。</footer></section>
+      <section class="co-cache-map-transfer ${state.phase === "load" ? "is-active" : ""}" aria-label="主存与 Cache 之间的数据通路"><span>${state.phase === "load" ? "MISS" : "比较"}</span><i aria-hidden="true">→</i><strong>${escapeHtml(compareLabel)}</strong><small>${state.phase === "load" ? "不是只搬当前字节" : "索引只负责缩小比较范围"}</small></section>
+      <section class="co-cache-map-cache"><header><span>Cache · ${CO_CACHE_MAPPING.cacheBytes}B</span><strong>${CO_CACHE_MAPPING.lineCount} 行 × 每行 ${CO_CACHE_MAPPING.blockBytes}B</strong></header><ol class="is-${state.mode}">${coCacheMappingCacheMarkup(state)}</ol></section>
+    </div>
+    <section class="co-cache-map-access-log" aria-label="固定地址访问序列"><header><span>同一组地址，观察最后一次是否还能找到块 2</span><strong>${CO_CACHE_MAPPING.addresses.map((address) => `地址 ${address}`).join(" → ")}</strong></header><ol>${coCacheMappingLedger(state)}</ol></section>
+  </article>`;
+}
+
+function coCacheMappingSnapshot({ mode, phase, lines, accessIndex = -1, revealedAccesses = 0, result = "checking", targetLine = null }) {
+  const decoded = accessIndex >= 0 ? coCacheMappingAddress(mode, CO_CACHE_MAPPING.addresses[accessIndex]) : null;
+  return {
+    mode,
+    phase,
+    lines: lines.map((line) => ({ ...line })),
+    accessIndex,
+    revealedAccesses,
+    result,
+    targetLine,
+    decoded,
+    memoryBlock: decoded?.block ?? null,
+    candidates: decoded ? coCacheMappingCandidateLines(mode, decoded) : [],
+  };
+}
+
+class CoCacheMappingLab extends CoBaseLab {
+  constructor() { super("等待：从直接映射开始"); }
+
+  intro() {
+    const [firstStep] = this.run("direct");
+    this.lastSummary = "等待：从直接映射开始";
+    return firstStep;
+  }
+
+  run(mode = "direct") {
+    const selectedMode = Object.hasOwn(CO_CACHE_MAPPING_MODES, mode) ? mode : "direct";
+    const config = CO_CACHE_MAPPING_MODES[selectedMode];
+    const first = coCacheMappingAddress(selectedMode, CO_CACHE_MAPPING.addresses[0]);
+    const second = coCacheMappingAddress(selectedMode, CO_CACHE_MAPPING.addresses[1]);
+    const third = coCacheMappingAddress(selectedMode, CO_CACHE_MAPPING.addresses[2]);
+    const firstTarget = selectedMode === "direct" ? first.index : 0;
+    const secondTarget = selectedMode === "direct" ? second.index : 1;
+    const emptyLines = coCacheMappingEmptyLines(selectedMode);
+    const afterFirst = coCacheMappingLoad(emptyLines, selectedMode, first, firstTarget);
+    const afterSecond = coCacheMappingLoad(afterFirst, selectedMode, second, secondTarget);
+    const finalResult = selectedMode === "direct" ? "miss" : "hit";
+    const indexSentence = selectedMode === "full"
+      ? "地址中没有行号或组号，必须把 Tag 与 4 行同时比较。"
+      : `地址中的${config.indexLabel}先选出${selectedMode === "direct" ? "唯一一行" : "唯一一组"}，再比较 Tag。`;
+    const secondPlacement = selectedMode === "direct"
+      ? "块 6 和块 2 都只能映射到 Cache 行 2，因此块 6 会覆盖块 2。"
+      : selectedMode === "set"
+        ? "块 6 与块 2 都进入组 0，但组内有两路，块 6 可以放入另一空路。"
+        : "全相联没有固定位置，块 6 可以放入另一条空闲 Cache 行。";
+    const finalReason = selectedMode === "direct"
+      ? "行 2 里现在是块 6，Tag 不同，所以虽然 0x0024 与 0x0020 属于同一主存块，仍然未命中。"
+      : selectedMode === "set"
+        ? "组 0 的路 0 仍保存块 2，Tag 相同；块内偏移 4 直接选中该块中的第 5 个字节。"
+        : "四行并行比较时找到仍保存块 2 的 Cache 行，Tag 相同，块内偏移为 4。";
+    const steps = [
+      demoStep("映射规则", `${config.label}先决定“去哪里找”`, `${config.rule}。${indexSentence}`, `地址格式：Tag ${config.tagBits} 位${config.indexBits ? ` + ${config.indexLabel} ${config.indexBits} 位` : ""} + 块内偏移 4 位 = ${CO_CACHE_MAPPING.addressBits} 位。`, coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "rule", lines: emptyLines }))),
+      demoStep("第一次访问", `${coCacheMappingPlainAddress(first.address)}被拆成主存块 2、块内偏移 0`, `Cache 初始为空。${config.scope}后没有找到有效且 Tag 相同的行，因此第一次访问必然未命中。`, `${first.address} ÷ ${CO_CACHE_MAPPING.blockBytes} ⇒ 主存块 ${first.block}，余数 ${first.offset}。`, coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "lookup", lines: emptyLines, accessIndex: 0, result: "miss" }))),
+      demoStep("整块调入", "MISS 后把主存块 2 的 16B 全部搬入 Cache", `CPU 只访问地址 ${first.address}，但 Cache 与主存交换的是完整数据块，因此第 ${first.block * CO_CACHE_MAPPING.blockBytes}～${(first.block + 1) * CO_CACHE_MAPPING.blockBytes - 1} 字节会一起进入一条 Cache 行。`, `调入范围：第 ${first.block * CO_CACHE_MAPPING.blockBytes}～${(first.block + 1) * CO_CACHE_MAPPING.blockBytes - 1} 字节，共 ${CO_CACHE_MAPPING.blockBytes}B。`, coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "load", lines: afterFirst, accessIndex: 0, revealedAccesses: 1, result: "miss", targetLine: firstTarget }))),
+      demoStep("第二次访问", `${coCacheMappingPlainAddress(second.address)}指向主存块 6`, `块 6 的块内偏移仍为 0。${config.scope}后没有找到块 6，发生第二次未命中。`, `${second.address} ÷ ${CO_CACHE_MAPPING.blockBytes} ⇒ 主存块 ${second.block}，余数 ${second.offset}。`, coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "lookup", lines: afterFirst, accessIndex: 1, revealedAccesses: 1, result: "miss" }))),
+      demoStep("位置冲突", `${config.label}如何安放主存块 6`, secondPlacement, selectedMode === "direct" ? "块 2 mod 4 = 块 6 mod 4 = 2，二者争用同一 Cache 行。" : selectedMode === "set" ? "块 2 mod 2 = 块 6 mod 2 = 0，但组 0 有两路。" : "无固定索引：优先使用空行，本实验不触发替换算法。", coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "load", lines: afterSecond, accessIndex: 1, revealedAccesses: 2, result: "miss", targetLine: secondTarget }))),
+      demoStep("第三次访问", `${coCacheMappingPlainAddress(third.address)}与第一次地址属于同一个主存块`, `地址 ${third.address} 不是一个新块：它仍属于主存块 2，只是块内偏移从 0 变为 4。现在先按本映射方式缩小 Tag 比较范围。`, `${third.address} ÷ ${CO_CACHE_MAPPING.blockBytes} ⇒ 主存块 ${third.block}，余数 ${third.offset}。`, coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "lookup", lines: afterSecond, accessIndex: 2, revealedAccesses: 2, result: "checking" }))),
+      demoStep("结果对比", selectedMode === "direct" ? "直接映射发生冲突未命中" : `${config.label}保住了主存块 2`, finalReason, selectedMode === "direct" ? "唯一候选行有效，但 Tag 不同 ⇒ MISS。" : "候选范围内存在 Valid=1 且 Tag 相同的行 ⇒ HIT。", coCacheMappingVisual(coCacheMappingSnapshot({ mode: selectedMode, phase: "result", lines: afterSecond, accessIndex: 2, revealedAccesses: 3, result: finalResult }))),
+    ];
+    this.lastSummary = selectedMode === "direct" ? "直接映射：第三次访问冲突未命中" : `${config.label}：第三次访问命中`;
+    return steps;
+  }
+}
+
+function coMemoryIsPowerOfTwo(value) {
+  return Number.isInteger(value) && value > 0 && (value & (value - 1)) === 0;
+}
+
+function coMemoryAssertPowerOfTwo(value, label, min, max) {
+  if (!coMemoryIsPowerOfTwo(value) || value < min || value > max) {
+    throw new Error(`${label}必须是 ${min} 到 ${max} 之间的 2 的幂。`);
+  }
+  return value;
+}
+
+function coMemoryAssertPositive(value, label) {
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`${label}必须是正数。`);
+  return value;
+}
+
+function coMemoryAssertSequence(values, { min = CO_MEMORY.minSequenceItems, max = CO_MEMORY.maxSequenceItems, label = "地址序列" } = {}) {
+  if (!Array.isArray(values) || values.length < min || values.length > max) {
+    throw new Error(`${label}需要 ${min} 到 ${max} 项。`);
+  }
+  if (values.some((value) => !Number.isInteger(value) || value < 0)) {
+    throw new Error(`${label}只支持非负整数。`);
+  }
+  return values;
+}
+
+function coMemoryFormat(value, digits = 2) {
+  if (!Number.isFinite(value)) return "—";
+  return Number(value.toFixed(digits)).toString();
+}
+
+function coMemoryBinary(value, width) {
+  if (width <= 0) return "";
+  return Math.trunc(value).toString(2).padStart(width, "0").slice(-width);
+}
+
+function coMemoryHex(value, width = 2) {
+  return `0x${Math.trunc(value).toString(16).toUpperCase().padStart(width, "0")}`;
+}
+
+function coMemoryMetrics(items) {
+  if (!items?.length) return "";
+  return `<dl class="co-memory-metrics">${items.map((item) => `<div data-state="${escapeHtml(item.state || "完成")}"><dt>${escapeHtml(item.label)}</dt><dd>${escapeHtml(item.value)}</dd></div>`).join("")}</dl>`;
+}
+
+const CO_MEMORY_STATE_CLASSES = Object.freeze({
+  当前: "is-current is-active",
+  访问中: "is-active",
+  完成: "is-done",
+  命中: "is-hit is-done",
+  未命中: "is-miss",
+  冲突: "is-conflict",
+  脏: "is-dirty",
+  缺页: "is-fault",
+  跳过: "is-bypassed",
+  失效: "is-invalid",
+  有效: "is-valid",
+  写入: "is-writing is-active",
+  擦除: "is-erasing is-active",
+});
+
+const CO_MEMORY_VISUAL_DOMAINS = Object.freeze({
+  "co-memory-hierarchy": "hierarchy",
+  "co-main-memory": "main",
+  "co-dram-refresh": "refresh",
+  "co-memory-expansion": "expansion",
+  "co-memory-interleave": "interleave",
+  "co-external-storage": "storage",
+  "co-cache-locality": "locality",
+  "co-cache-mapping": "mapping",
+  "co-cache-replacement": "replacement",
+  "co-cache-write": "write",
+  "co-virtual-memory": "vm",
+});
+
+function coMemoryStateClass(state) {
+  return CO_MEMORY_STATE_CLASSES[state] || "";
+}
+
+function coMemoryVisual(domain, title, subtitle, content, metrics = []) {
+  const safeDomain = escapeHtml(domain);
+  const readout = metrics.length ? `<aside class="co-memory-readout" aria-label="本步数据">${coMemoryMetrics(metrics)}</aside>` : "";
+  return `<article class="co-memory-visual co-memory-visual--${safeDomain}">
+    <header class="co-memory-stage"><div><span>课堂主图</span><strong>${escapeHtml(title)}</strong></div><small>${escapeHtml(subtitle)}</small></header>
+    <div class="co-memory-classroom ${readout ? "" : "is-full"}"><section class="co-memory-board co-memory-${safeDomain}-board">${content}</section>${readout}</div>
+    <!--co-memory-lesson-->
+  </article>`;
+}
+
+function coMemoryDecorateStep(step) {
+  const marker = "<!--co-memory-lesson-->";
+  if (!step?.visual?.includes(marker)) return step;
+  const state = /缺页/.test(step.tag) ? "缺页" : /冲突/.test(step.tag) ? "冲突" : /未命中/.test(step.tag) ? "未命中" : /命中/.test(step.tag) ? "命中" : /完成|汇总/.test(step.tag) ? "完成" : "当前";
+  const lesson = `<footer class="co-memory-lesson">
+    <div class="co-memory-now" data-state="${state}"><span>当前动作</span><strong>${escapeHtml(step.title)}</strong><p>${escapeHtml(step.text)}</p></div>
+    <div class="co-memory-takeaway" data-state="${state === "完成" ? "完成" : "当前"}"><span>本步结论</span><strong>${escapeHtml(step.formula)}</strong></div>
+  </footer>`;
+  return { ...step, visual: step.visual.replace(marker, lesson) };
+}
+
+function coMemoryNode(label, value, state = "", meta = "") {
+  const stateText = state || "等待";
+  return `<div class="co-memory-node" data-state="${escapeHtml(stateText)}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong>${meta ? `<small>${escapeHtml(meta)}</small>` : ""}</div>`;
+}
+
+function coMemoryIntroVisual(domain, title, steps) {
+  return coMemoryVisual(domain, title, "先看状态改变，再读公式", `<div class="co-memory-scroll" tabindex="0" aria-label="实验流程，可横向滚动"><div class="co-memory-flow co-memory-intro-flow">${steps.map((step, index) => `${index ? `<b aria-hidden="true">→</b>` : ""}${coMemoryNode(`第 ${index + 1} 步`, step, index ? "等待" : "当前")}`).join("")}</div></div>`);
+}
+
+function coMemoryHierarchyVisual(state) {
+  const levelStates = [
+    state.stage === 0 ? "当前" : "完成",
+    state.stage === 1 ? "命中" : state.stage === 2 ? "未命中" : state.stage > 2 ? "完成" : "等待",
+    state.stage === 2 ? "当前" : state.stage > 2 ? "完成" : state.stage === 1 ? "跳过" : "等待",
+    "跳过",
+  ];
+  const levels = [
+    ["CPU / 寄存器", "本次访存", "速度最快，容量最小"],
+    ["Cache", `${state.cacheNs} ns`, `命中率 H=${coMemoryFormat(state.hitRate * 100)}%`],
+    ["主存", `${state.memoryNs} ns`, `存取周期 ${state.memoryCycleNs} ns`],
+    ["外存", "缺页才访问", "本例不发生缺页"],
+  ];
+  const hierarchy = `<div class="co-memory-scroll" tabindex="0" aria-label="存储层次主图，可横向滚动"><div class="co-memory-hierarchy">${levels.map(([label, value, note], index) => `<div class="co-memory-level ${coMemoryStateClass(levelStates[index])}" data-state="${levelStates[index]}"><span>L${index}</span><strong>${escapeHtml(label)}</strong><output class="co-memory-level-value">${escapeHtml(value)}</output><small>${escapeHtml(note)}</small></div>`).join("")}</div></div>`;
+  const missPathNs = state.mode === "serial" ? state.cacheNs + state.memoryNs : Math.max(state.cacheNs, state.memoryNs);
+  const equations = [
+    [`H=${coMemoryFormat(state.hitRate * 100)}%，tc=${state.cacheNs} ns，Ta=${state.memoryNs} ns`, "先判断 Cache"],
+    [`Thit = tc = ${state.cacheNs} ns`, `${state.cacheNs} ns`],
+    [state.mode === "serial" ? `Tmiss = tc + Ta = ${state.cacheNs} + ${state.memoryNs}` : `Tmiss = max(tc, Ta) = max(${state.cacheNs}, ${state.memoryNs})`, `${missPathNs} ns`],
+    [`Tavg = H×Thit + (1-H)×Tmiss`, `${coMemoryFormat(state.averageNs)} ns`],
+  ];
+  const equation = equations[state.stage];
+  const metrics = state.stage >= 3 ? [
+    { label: "平均访问", value: `${coMemoryFormat(state.averageNs)} ns`, state: "完成" },
+    { label: "理想带宽", value: `${coMemoryFormat(state.bandwidth)} GB/s`, state: "完成" },
+  ] : [{ label: "当前路径", value: state.stage === 1 ? "Cache 命中返回" : state.stage === 2 ? "Cache 未命中 → 主存" : "CPU 发起访问", state: state.stage === 2 ? "未命中" : "当前" }];
+  return coMemoryVisual("hierarchy", "一条请求如何穿过存储层次", state.mode === "serial" ? "串行：Cache 未命中后才启动主存" : "并行：Cache 与主存同时启动", `${hierarchy}<div class="co-memory-equation" data-state="${state.stage >= 3 ? "完成" : "当前"}"><code>${escapeHtml(equation[0])}</code><output>${escapeHtml(equation[1])}</output></div>`, metrics);
+}
+
+function coMemoryMainVisual(state) {
+  const mdrValue = state.operation === "write" || state.stage >= 4 ? state.afterValue : state.beforeValue;
+  const marState = state.stage === 1 ? "当前" : state.stage > 1 ? "完成" : "等待";
+  const decoderState = state.stage === 2 ? "当前" : state.stage > 2 ? "完成" : "等待";
+  const memoryState = state.stage === 2 ? "当前" : state.stage >= 3 ? (state.stage === 4 ? "完成" : "当前") : "等待";
+  const mdrState = state.stage === 3 ? "当前" : state.stage > 3 ? "完成" : "等待";
+  const cells = state.nearby.map((cell) => {
+    const selected = cell.address === state.byteAddress;
+    const visible = state.stage >= 2;
+    const revealData = state.operation === "write" ? state.stage >= 2 : state.stage >= 3;
+    const value = selected && state.stage >= 4 ? state.afterValue : cell.value;
+    const cellClass = selected && visible ? (state.stage >= 4 ? "is-done is-selected" : "is-active is-selected") : "";
+    return `<div class="co-memory-cell ${cellClass}" data-state="${selected && visible ? (state.stage >= 4 ? "完成" : "当前") : "等待"}"><small>${escapeHtml(coMemoryHex(cell.address, 3))}</small><strong>${revealData ? escapeHtml(coMemoryHex(value, state.accessBytes * 2)) : selected && visible ? "已选中" : "—"}</strong></div>`;
+  }).join("");
+  const operationLabel = state.operation === "read" ? "读" : "写";
+  const path = `<div class="co-memory-scroll" tabindex="0" aria-label="主存寄存器与存储阵列通路，可横向滚动"><div class="co-memory-main-path">
+    <div class="co-memory-register ${coMemoryStateClass(marState)}" data-state="${marState}"><span class="co-memory-register-label">地址寄存器 MAR</span><strong class="co-memory-register-value">${state.stage >= 1 ? escapeHtml(state.addressText) : "等待地址"}</strong></div>
+    <div class="co-memory-arrow ${state.stage >= 1 ? "is-done" : ""}"><span>地址</span></div>
+    <div class="co-memory-decoder ${coMemoryStateClass(decoderState)}" data-state="${decoderState}">${state.stage >= 2 ? `译码选中<br>单元 ${state.unitAddress}` : "地址译码器"}</div>
+    <div class="co-memory-arrow ${state.stage >= 2 ? "is-done" : ""}"><span>片选</span></div>
+    <div class="co-memory-cell-bank ${coMemoryStateClass(memoryState)}" data-state="${memoryState}"><span>存储阵列 · 蓝框为目标单元</span><div class="co-memory-cell-grid" style="--co-memory-columns:${state.nearby.length}">${cells}</div></div>
+    <div class="co-memory-arrow ${state.stage >= 3 ? "is-active" : ""} ${state.operation === "write" ? "is-reverse" : ""}" data-direction="${state.operation === "write" ? "left" : "right"}"><span>${state.operation === "read" ? "读出 →" : "← 写入"}</span></div>
+    <div class="co-memory-register ${coMemoryStateClass(mdrState)}" data-state="${mdrState}"><span class="co-memory-register-label">数据寄存器 MDR</span><strong class="co-memory-register-value">${state.stage >= 3 ? escapeHtml(coMemoryHex(mdrValue, state.accessBytes * 2)) : "等待数据"}</strong></div>
+  </div></div>`;
+  const buses = `<div class="co-memory-main-buses"><div class="co-memory-bus" data-state="${state.stage <= 2 ? "当前" : "完成"}"><strong>地址总线</strong><span>CPU → MAR → 地址译码器</span></div><div class="co-memory-bus" data-state="${state.stage >= 3 ? "当前" : "等待"}"><strong>数据总线</strong><span>${state.operation === "read" ? "存储单元 → MDR → CPU" : "CPU → MDR → 存储单元"}</span></div></div>`;
+  return coMemoryVisual("main", `${operationLabel}主存：地址走 MAR，数据走 MDR`, `${state.capacityBytes} B · ${state.addressing === "byte" ? "按字节" : "按字"}寻址`, `${path}${buses}`, [
+    { label: "地址线", value: `${state.addressBits} 根` },
+    { label: "本次传送", value: `${state.accessBytes * 8} bit` },
+    { label: "当前方向", value: state.stage >= 3 ? (state.operation === "read" ? "M[MAR] → MDR" : "MDR → M[MAR]") : "CPU → MAR", state: "当前" },
+  ]);
+}
+
+function coMemoryRefreshVisual(state) {
+  const modeLabel = { concentrated: "集中刷新", distributed: "分散刷新", async: "异步刷新" }[state.mode];
+  const rowSlots = Math.min(state.rows, 8);
+  const rowNumbers = Array.from({ length: rowSlots }, (_, index) => index === rowSlots - 1 ? state.rows - 1 : index);
+  const activeRow = state.stage >= 4 ? state.rows - 1 : 0;
+  const rows = rowNumbers.map((row) => `<div class="co-memory-row ${row === activeRow && state.stage >= 1 ? "is-refreshing" : ""}" data-state="${row === activeRow && state.stage >= 1 ? "当前" : "等待"}"><span>Row ${row}</span><span>${row === activeRow && state.stage === 1 ? "电荷被读出" : row === activeRow && state.stage === 2 ? "正在再生" : row === activeRow && state.stage >= 3 ? "刷新到此行" : "电容阵列"}</span></div>`).join("");
+  const processStates = [state.stage === 0 ? "当前" : "完成", state.stage === 1 ? "当前" : state.stage > 1 ? "完成" : "等待", state.stage === 2 ? "当前" : state.stage > 2 ? "完成" : "等待"];
+  const process = `<div class="co-memory-refresh-process">${[
+    ["行地址锁存", `${state.rowAddressBits} 位选择一行`],
+    ["感应放大", "整行电荷被读出"],
+    ["再生写回", "把 0/1 恢复进电容"],
+  ].map(([label, value], index) => `<div class="co-memory-refresh-action ${coMemoryStateClass(processStates[index])}" data-state="${processStates[index]}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join(`<b aria-hidden="true">→</b>`)}</div>`;
+  const timeline = state.timeline.map((item, index) => {
+    const stepState = index === state.activeIndex ? "当前" : index < state.activeIndex ? "完成" : "等待";
+    const typeClass = item.type === "刷新" ? "is-refresh" : "is-read";
+    return `<span class="co-memory-cycle ${typeClass} ${index === state.activeIndex ? "is-active" : index < state.activeIndex ? "is-complete" : ""}" data-state="${stepState}"><strong>${escapeHtml(item.type)}</strong><small>${escapeHtml(item.time)}</small></span>`;
+  }).join("");
+  const schedule = state.stage >= 3
+    ? `<div class="co-memory-scroll" tabindex="0" aria-label="刷新时间轴，可横向滚动"><div class="co-memory-timeline" style="--co-memory-cycles:${state.timeline.length}">${timeline}</div></div><div class="co-memory-refresh-window"><strong>${modeLabel}</strong>：${escapeHtml(state.scheduleMetricLabel)} = ${escapeHtml(state.scheduleMetricValue)}</div>`
+    : `<div class="co-memory-refresh-preview"><strong>刷新调度尚未展开</strong><span>先看清一次 DRAM 行访问为何必须“读出后再生”。</span></div>`;
+  const layout = `<div class="co-memory-scroll" tabindex="0" aria-label="DRAM 行阵列与刷新过程，可横向滚动"><div class="co-memory-refresh-layout"><div class="co-memory-row-stack"><strong>DRAM 行阵列（示意）</strong>${rows}<small>共 ${state.rows} 行，省略中间行</small></div><div class="co-memory-refresh-work">${process}${schedule}</div></div></div>`;
+  const metrics = [{ label: "行地址线", value: `${state.rowAddressBits} 根` }];
+  if (state.stage >= 3) metrics.push({ label: "窗口内总刷新", value: `${coMemoryFormat(state.totalRefreshUs)} μs`, state: "完成" });
+  return coMemoryVisual("refresh", `破坏性读出之后，必须立即再生`, `${modeLabel} · ${state.rows} 行须在 ${state.windowMs} ms 内全部刷新`, layout, metrics);
+}
+
+function coMemoryExpansionVisual(state) {
+  const visibleWordGroups = state.stage < 2 ? 1 : state.wordGroups;
+  const groups = [];
+  for (let wordGroup = 0; wordGroup < visibleWordGroups; wordGroup += 1) {
+    const visibleBitGroups = state.stage === 0 ? 1 : state.bitGroups;
+    const chips = [];
+    for (let bitGroup = 0; bitGroup < visibleBitGroups; bitGroup += 1) {
+      const selected = state.stage === 3 && wordGroup === state.selectedGroup;
+      const chipState = selected ? "当前" : state.stage > 0 ? "完成" : "等待";
+      const lowBit = bitGroup * state.sourceWidth;
+      const highBit = lowBit + state.sourceWidth - 1;
+      chips.push(`<div class="co-memory-chip ${selected ? "is-selected" : ""} ${coMemoryStateClass(chipState)}" data-state="${chipState}"><span>芯片 ${wordGroup * state.bitGroups + bitGroup + 1}</span><strong>${state.sourceWords / 1024}K×${state.sourceWidth}</strong><small>D${highBit}${highBit === lowBit ? "" : `…D${lowBit}`}</small></div>`);
+    }
+    groups.push(`<section class="co-memory-chip-group ${state.stage === 3 && wordGroup === state.selectedGroup ? "is-selected" : ""}" data-group="${wordGroup}"><header><strong>字组 ${wordGroup + 1}</strong><span>${state.stage === 3 && wordGroup === state.selectedGroup ? "高位译码选中 · CS=1" : "CS=0 / 等待"}</span></header><div class="co-memory-chip-group-row">${chips.join("")}</div></section>`);
+  }
+  const wireState = (minimumStage) => state.stage === minimumStage ? "当前" : state.stage > minimumStage ? "完成" : "等待";
+  const wires = `<div class="co-memory-expansion-control"><div class="co-memory-expansion-cpu" data-state="${state.stage === 0 ? "当前" : "完成"}"><span>CPU / MAR / MDR</span><strong>${state.targetWords / 1024}K × ${state.targetWidth} 位主存请求</strong></div><div class="co-memory-wire-list">
+    <div class="co-memory-wire ${coMemoryStateClass(wireState(0))}"><strong>目标字长</strong><code>${state.targetWidth} ÷ ${state.sourceWidth}</code><span>${state.stage >= 1 ? `${state.bitGroups} 片并联` : "待计算"}</span></div>
+    <div class="co-memory-wire ${coMemoryStateClass(wireState(1))}"><strong>数据总线</strong><code>D${state.targetWidth - 1}…D0</code><span>${state.stage >= 1 ? "分接各位组" : "等待位扩展"}</span></div>
+    <div class="co-memory-wire ${coMemoryStateClass(wireState(2))}"><strong>低位地址</strong><code>${state.stage >= 3 ? `A${state.sourceAddressBits - 1}…A0` : "待连接"}</code><span>${state.stage >= 3 ? "接所有芯片" : "等待片内寻址"}</span></div>
+    <div class="co-memory-wire ${coMemoryStateClass(wireState(3))}"><strong>高位地址</strong><code>${state.stage >= 3 ? state.selectBits ? `${state.selectBits} 位 → 译码器` : "无需额外高位" : "待译码"}</code><span>${state.stage >= 3 ? `选择字组 ${state.selectedGroup + 1}` : "等待片选"}</span></div>
+  </div></div>`;
+  const content = `<div class="co-memory-scroll" tabindex="0" aria-label="CPU 总线与存储芯片阵列，可横向滚动"><div class="co-memory-expansion">${wires}<div class="co-memory-chip-rack" style="--co-memory-chip-columns:${Math.max(1, state.bitGroups)}">${groups.join("")}</div></div></div>`;
+  const metrics = [];
+  if (state.stage >= 1) metrics.push({ label: "位扩展倍数", value: `${state.bitGroups}` });
+  if (state.stage >= 2) metrics.push({ label: "字扩展倍数", value: `${state.wordGroups}` });
+  if (state.stage >= 3) metrics.push({ label: "芯片总数", value: `${state.chipCount} 片`, state: "完成" }, { label: "当前片选", value: `字组 ${state.selectedGroup + 1}`, state: "当前" });
+  return coMemoryVisual("expansion", "CPU 总线如何连接位扩展与字扩展芯片组", `${state.sourceWords / 1024}K×${state.sourceWidth} 芯片 → ${state.targetWords / 1024}K×${state.targetWidth} 主存`, content, metrics);
+}
+
+function coMemoryInterleaveVisual(state) {
+  const finished = state.activeBank < 0 && state.scheduled.length === state.sequence.length && state.scheduled.length > 0;
+  const currentAddress = state.currentIndex >= 0 && !finished ? state.sequence[state.currentIndex] : null;
+  const router = `<div class="co-memory-bank-router" data-state="${finished ? "完成" : state.activeWait ? "冲突" : "当前"}"><span>${finished ? "调度结果" : "当前地址"}</span><strong>${finished ? `${state.scheduled.length} 次访问完成` : currentAddress === null ? "等待请求" : currentAddress}</strong><b aria-hidden="true">→</b><output>${finished ? `${state.conflicts} 次同体冲突` : state.activeBank < 0 ? (state.mode === "low" ? `地址 mod ${state.bankCount}` : `floor(地址/${CO_MEMORY.interleaveWordsPerBank}) mod ${state.bankCount}`) : `Bank ${state.activeBank}`}</output>${state.activeWait ? `<em>同体忙，等待 ${state.activeWait} ns</em>` : ""}</div>`;
+  const banks = Array.from({ length: state.bankCount }, (_, bank) => {
+    const bankState = bank === state.activeBank ? (state.activeWait ? "冲突" : "当前") : state.bankReady[bank] ? "完成" : "等待";
+    return `<div class="co-memory-bank ${coMemoryStateClass(bankState)}" data-state="${bankState}"><span>Bank ${bank}</span><strong>${state.bankReady[bank] ? `忙到 ${state.bankReady[bank]} ns` : "空闲"}</strong><small>${state.mode === "low" ? `地址低位 = ${bank}` : `地址段 ${bank * CO_MEMORY.interleaveWordsPerBank}～${((bank + 1) * CO_MEMORY.interleaveWordsPerBank) - 1}`}</small></div>`;
+  }).join("");
+  const totalNs = Math.max(state.totalNs, state.cycleNs);
+  const axisTicks = [0, Math.round(totalNs / 2), totalNs];
+  const axis = `<div class="co-memory-time-axis"><span>0 ns</span><span>${axisTicks[1]} ns</span><span>${axisTicks[2]} ns</span></div>`;
+  const ganttRows = Array.from({ length: state.bankCount }, (_, bank) => {
+    const bars = state.scheduled.filter((event) => event.bank === bank).map((event) => {
+      const left = (event.startNs / totalNs) * 100;
+      const width = ((event.finishNs - event.startNs) / totalNs) * 100;
+      const wait = event.waitNs ? `<i class="co-memory-gantt-wait is-conflict" style="left:${(event.issueNs / totalNs) * 100}%;width:${(event.waitNs / totalNs) * 100}%" title="等待 ${event.waitNs} ns">等待</i>` : "";
+      return `${wait}<span class="co-memory-gantt-bar ${event.address === currentAddress ? "is-current" : "is-complete"}" style="left:${left}%;width:${width}%" data-state="${event.waitNs ? "冲突" : event.address === currentAddress ? "当前" : "完成"}"><strong>A${event.address}</strong><small>${event.startNs}–${event.finishNs}</small></span>`;
+    }).join("");
+    return `<div class="co-memory-gantt-row"><strong>Bank ${bank}</strong><div class="co-memory-gantt-track">${bars}</div></div>`;
+  }).join("");
+  const timing = `<div class="co-memory-bank-timing">${axis}${ganttRows}</div>`;
+  const content = `<div class="co-memory-scroll" tabindex="0" aria-label="存储体阵列与并行时间条，可横向滚动"><div class="co-memory-interleave">${router}<div class="co-memory-bank-row" style="--co-memory-bank-count:${state.bankCount}">${banks}</div>${timing}</div></div>`;
+  return coMemoryVisual("interleave", state.mode === "low" ? "低位交叉：连续地址分散到不同 Bank" : "高位交叉：连续地址留在同一 Bank", `${state.bankCount} 体 · 启动间隔 ${state.busNs} ns · 每体周期 ${state.cycleNs} ns`, content, [
+    { label: "总耗时", value: `${state.totalNs} ns` },
+    { label: "同体冲突", value: `${state.conflicts} 次`, state: state.conflicts ? "冲突" : "完成" },
+    { label: finished ? "调度状态" : "当前请求", value: finished ? "全部完成" : currentAddress === null ? "等待" : `A${currentAddress} → Bank ${state.activeBank}`, state: finished ? "完成" : state.activeWait ? "冲突" : "当前" },
+  ]);
+}
+
+function coMemoryStorageVisual(state) {
+  if (state.mode === "disk") {
+    const phaseState = (phase) => state.stage === phase ? "当前" : state.stage > phase ? "完成" : "等待";
+    const cylinderBits = Math.ceil(Math.log2(state.tracks));
+    const surfaceBits = Math.ceil(Math.log2(state.surfaces));
+    const sectorBits = Math.ceil(Math.log2(state.sectorsPerTrack));
+    const address = `<div class="co-memory-disk-address" aria-label="磁盘地址三段"><div data-state="${state.stage === 0 ? "当前" : "完成"}"><span>柱面号</span><strong>${cylinderBits} 位</strong><small>决定寻道位置</small></div><div data-state="${state.stage >= 1 ? "当前" : "等待"}"><span>盘面号</span><strong>${surfaceBits} 位</strong><small>选择磁头</small></div><div data-state="${state.stage >= 2 ? "当前" : "等待"}"><span>扇区号</span><strong>${sectorBits} 位</strong><small>等待旋转到位</small></div></div>`;
+    const disk = `<div class="co-memory-disk ${state.stage === 1 ? "is-seeking" : state.stage === 2 ? "is-rotating" : state.stage >= 3 ? "is-reading" : ""}" data-state="${state.stage === 1 ? "寻道" : state.stage === 2 ? "旋转" : state.stage >= 3 ? "传输" : "容量"}"><div class="co-memory-sector" style="--co-memory-sector-angle:${state.stage >= 2 ? 38 : 0}deg"></div><div class="co-memory-disk-arm" style="--co-memory-arm-angle:${state.stage >= 1 ? -38 : -12}deg"></div><span class="co-memory-disk-center">${state.rpm}<small>RPM</small></span></div>`;
+    const phases = [
+      ["寻道", state.stage >= 1 ? `${state.seekMs} ms` : "待执行", "磁臂移到目标柱面"],
+      ["旋转", state.stage >= 2 ? `${coMemoryFormat(state.rotationMs)} ms` : "待执行", "平均等待半圈"],
+      ["传输", state.stage >= 3 ? `${coMemoryFormat(state.transferMs)} ms` : "待执行", `${state.requestedSectors} 个连续扇区`],
+    ].map(([label, value, note], index) => {
+      const visualState = phaseState(index + 1);
+      return `<div class="co-memory-storage-phase ${coMemoryStateClass(visualState)}" data-state="${visualState}"><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`;
+    }).join("");
+    const equation = state.stage >= 4
+      ? `Taccess = ${state.seekMs} + ${coMemoryFormat(state.rotationMs)} + ${coMemoryFormat(state.transferMs)} = ${coMemoryFormat(state.totalMs)} ms`
+      : state.stage === 3 ? `Ttransfer = ${coMemoryFormat(state.transferBytes / 1024)} KiB ÷ ${state.transferMBps} MB/s` : state.stage === 2 ? `Trotation = 30 000 ÷ ${state.rpm}` : state.stage === 1 ? `Tseek = ${state.seekMs} ms` : `容量 = ${state.tracks} × ${state.surfaces} × ${state.sectorsPerTrack} × ${state.sectorBytes} B`;
+    const content = `<div class="co-memory-scroll" tabindex="0" aria-label="磁盘地址、机械动作与访问时间，可横向滚动"><div class="co-memory-storage-layout"><div class="co-memory-disk-view">${disk}<strong>当前机械动作：${state.stage === 1 ? "移动磁臂" : state.stage === 2 ? "等待目标扇区" : state.stage >= 3 ? "磁头下连续传输" : "识别磁盘几何结构"}</strong></div><div class="co-memory-storage-process">${address}<div class="co-memory-disk-phases">${phases}</div><div class="co-memory-equation"><code>${escapeHtml(equation)}</code><output>${state.stage >= 4 ? `${coMemoryFormat(state.totalMs)} ms` : "逐段计算"}</output></div></div></div></div>`;
+    const metrics = [{ label: "磁盘容量", value: `${coMemoryFormat(state.capacityGB)} GB`, state: state.stage === 0 ? "当前" : "完成" }];
+    if (state.stage >= 3) metrics.push({ label: "本次数据", value: `${coMemoryFormat(state.transferBytes / 1024)} KiB` });
+    if (state.stage >= 4) metrics.push({ label: "平均访问", value: `${coMemoryFormat(state.totalMs)} ms`, state: "完成" });
+    return coMemoryVisual("storage", "磁盘地址定位后，依次经历寻道、旋转与传输", `${state.tracks} 柱面 · ${state.surfaces} 盘面 · ${state.sectorsPerTrack} 扇区/道`, content, metrics);
+  }
+  const finished = state.phase === "done";
+  const currentLogical = state.currentIndex >= 0 && !finished ? state.writes[state.currentIndex] : null;
+  const mappings = Object.entries(state.mapping).sort((left, right) => Number(left[0]) - Number(right[0]));
+  const ftl = mappings.length ? mappings.map(([logical, physical]) => {
+    const current = Number(physical) === state.activePhysical;
+    return `<div class="${current ? "is-current" : "is-done"}" data-state="${current ? "当前" : "完成"}"><span>L${logical}</span><b aria-hidden="true">→</b><strong>P${physical}</strong><small>B${Math.floor(physical / CO_MEMORY.ssdPagesPerBlock)}</small></div>`;
+  }).join("") : `<div class="is-empty" data-state="等待"><span>逻辑页 L</span><b aria-hidden="true">→</b><strong>尚未映射</strong></div>`;
+  const blocks = Array.from({ length: CO_MEMORY.ssdBlockCount }, (_, block) => {
+    const first = block * CO_MEMORY.ssdPagesPerBlock;
+    const erasing = state.phase === "gc" && block === state.victim;
+    const pages = Array.from({ length: CO_MEMORY.ssdPagesPerBlock }, (_, offset) => {
+      const physical = first + offset;
+      const page = state.pages[physical];
+      const pageState = erasing ? "擦除" : physical === state.activePhysical ? "写入" : page?.valid === false ? "失效" : page ? "有效" : "等待";
+      const pageClass = erasing ? "is-erasing" : physical === state.activePhysical ? "is-writing" : page?.valid === false ? "is-invalid" : page ? "is-valid" : "is-free";
+      return `<div class="co-memory-ssd-page ${pageClass}" data-state="${pageState}"><strong>P${physical}</strong><span>${page ? `L${page.logical}` : "空闲"}</span><small>${erasing ? "整块擦除" : page?.valid === false ? "旧版本" : page ? "有效页" : "可编程"}</small></div>`;
+    }).join("");
+    return `<section class="co-memory-ssd-block ${erasing ? "is-erasing" : ""}" data-state="${erasing ? "擦除" : "完成"}"><header><strong>物理块 B${block}</strong><span>擦除 ${state.eraseCounts[block]} 次</span></header><div class="co-memory-ssd-block-pages">${pages}</div></section>`;
+  }).join("");
+  const request = `<div class="co-memory-ssd-request" data-state="${finished ? "完成" : state.phase === "gc" ? "擦除" : state.phase === "write" ? "写入" : "当前"}"><span>${finished ? "写入结果" : "CPU 逻辑写"}</span><strong>${finished ? "全部逻辑写完成" : currentLogical === null ? "等待 L 页号" : `L${currentLogical}`}</strong><b aria-hidden="true">→ FTL →</b><output>${finished ? "映射表已稳定" : state.activePhysical >= 0 ? `P${state.activePhysical}` : state.phase === "gc" ? `擦除 B${state.victim}` : "查映射表"}</output></div>`;
+  const content = `<div class="co-memory-scroll" tabindex="0" aria-label="SSD 逻辑页映射、物理块和页状态，可横向滚动"><div class="co-memory-storage-layout co-memory-ssd-layout"><div class="co-memory-ssd-control">${request}<div class="co-memory-ftl" aria-label="FTL 映射表">${ftl}</div><p>${escapeHtml(state.stageLabel)}</p></div><div class="co-memory-ssd-view"><div class="co-memory-ssd-grid" style="--co-memory-ssd-columns:${CO_MEMORY.ssdBlockCount}">${blocks}</div></div></div></div>`;
+  return coMemoryVisual("storage", "SSD 写入：逻辑页先经过 FTL，再落到物理块中的空闲页", state.stageLabel, content, [
+    { label: "空闲页", value: `${state.pages.filter((page) => !page).length}` },
+    { label: "失效页", value: `${state.pages.filter((page) => page && !page.valid).length}` },
+    { label: "块擦除", value: `${state.eraseCounts.reduce((sum, value) => sum + value, 0)} 次`, state: state.phase === "gc" ? "当前" : "完成" },
+  ]);
+}
+
+function coMemoryLocalityVisual(state) {
+  const finished = state.activeLine < 0 && state.accesses === state.sequence.length && state.accesses > 0;
+  const currentAddress = state.currentIndex >= 0 && !finished ? state.sequence[state.currentIndex] : null;
+  const currentBlock = currentAddress === null ? null : Math.floor(currentAddress / state.blockBytes);
+  const currentLine = currentBlock === null ? null : currentBlock % state.lineCount;
+  const references = state.sequence.map((address, index) => {
+    const referenceState = finished || index < state.currentIndex ? "完成" : index === state.currentIndex ? "当前" : "等待";
+    return `<span class="co-memory-reference ${referenceState === "当前" ? "is-current" : referenceState === "完成" ? "is-past" : ""}" data-state="${referenceState}"><strong>${address}</strong><small>${state.labels[index] || `A${index + 1}`}</small></span>`;
+  }).join("");
+  const route = `<div class="co-memory-cache-route" data-state="${finished ? "完成" : state.currentIndex < 0 ? "等待" : state.hit ? "命中" : "未命中"}"><div><span>${finished ? "访问次数" : "地址"}</span><strong>${finished ? state.accesses : currentAddress === null ? "?" : currentAddress}</strong></div><b aria-hidden="true">${finished ? "→" : `÷ ${state.blockBytes}`}</b><div><span>${finished ? "命中次数" : "主存块"}</span><strong>${finished ? state.hits : currentBlock === null ? "?" : currentBlock}</strong></div><b aria-hidden="true">${finished ? "→" : `mod ${state.lineCount}`}</b><div><span>${finished ? "平均时间" : "Cache 行"}</span><strong>${finished ? `${coMemoryFormat(state.averageNs)} ns` : currentLine === null ? "?" : currentLine}</strong></div><output class="co-memory-result-badge ${finished ? "is-done" : state.hit ? "is-hit" : state.currentIndex >= 0 ? "is-miss" : ""}">${finished ? `命中率 ${coMemoryFormat((state.hits / state.accesses) * 100)}%` : state.currentIndex < 0 ? "等待访问" : state.result}</output></div>`;
+  const blockAddresses = currentBlock === null ? [] : Array.from({ length: state.blockBytes }, (_, offset) => (currentBlock * state.blockBytes) + offset);
+  const blockTape = blockAddresses.length ? `<div class="co-memory-block-tape"><strong>一次调入整块 ${currentBlock}</strong><div>${blockAddresses.map((address) => `<span class="${address === currentAddress ? "is-current" : ""}" data-state="${address === currentAddress ? "当前" : "同块"}">地址 ${address}</span>`).join("")}</div></div>` : `<div class="co-memory-block-tape is-empty"><strong>访问地址后，这里展开同一块中的相邻字节</strong></div>`;
+  const sets = state.lines.map((line, index) => {
+    const lineState = index === state.activeLine ? (state.hit ? "命中" : "未命中") : line === null ? "等待" : "完成";
+    return `<div class="co-memory-cache-set" style="--co-memory-way-count:1" data-state="${lineState}"><span class="co-memory-cache-set-label">Line ${index}</span><div class="co-memory-cache-line ${index === state.activeLine ? state.hit ? "is-hit" : "is-loaded" : ""}" data-state="${lineState}"><span>V=${line === null ? 0 : 1}</span><strong>${line === null ? "空" : `块 ${line}`}</strong><small>${index === state.activeLine ? state.result : "等待访问"}</small></div></div>`;
+  }).join("");
+  const content = `<div class="co-memory-reference-strip" aria-label="访问序列">${references}</div><div class="co-memory-scroll" tabindex="0" aria-label="地址分块与 Cache 行，可横向滚动"><div class="co-memory-cache-layout"><div class="co-memory-locality-route">${route}${blockTape}</div><div class="co-memory-cache-sets">${sets}</div></div></div>`;
+  return coMemoryVisual("locality", "地址先落入主存块，再映射到 Cache 行", `块长 ${state.blockBytes} B · ${state.lineCount} 行直接映射`, content, [
+    { label: "当前地址", value: state.currentIndex >= 0 ? `${state.sequence[state.currentIndex]}` : "等待" },
+    { label: "命中 / 访问", value: `${state.hits} / ${state.accesses}` },
+    { label: "命中率", value: state.accesses ? `${coMemoryFormat((state.hits / state.accesses) * 100)}%` : "0%", state: state.hit ? "命中" : state.currentIndex >= 0 ? "未命中" : "等待" },
+  ]);
+}
+
+function coMemoryMappingVisual(state) {
+  const tagEnd = state.tagBitCount;
+  const indexEnd = state.tagBitCount + state.indexBitCount;
+  const bitCells = state.bits.split("").map((bit, index) => {
+    const rawField = index < tagEnd ? "tag" : index < indexEnd ? "index" : "offset";
+    const revealed = rawField === "offset" ? state.stage >= 1 : rawField === "index" ? state.stage >= 2 : state.stage >= 3;
+    const field = revealed ? rawField : "raw";
+    const fieldLabel = revealed ? rawField === "tag" ? "Tag" : rawField === "index" ? "Index" : "Offset" : "地址";
+    return `<span class="co-memory-bit ${revealed ? `is-${rawField}` : ""}" data-field="${field}" data-state="${revealed ? (rawField === "tag" && state.stage === 3 || rawField === "index" && state.stage === 2 || rawField === "offset" && state.stage === 1 ? "当前" : "完成") : "等待"}"><strong>${bit}</strong><small>${fieldLabel}</small></span>`;
+  }).join("");
+  const legends = [
+    state.stage >= 3 ? `<span class="is-tag"><i></i>Tag ${state.tagBitCount} 位：区分同组主存块</span>` : "",
+    state.stage >= 2 ? `<span class="is-index"><i></i>Index ${state.indexBitCount} 位：只选择 Set ${state.setIndex}</span>` : "",
+    state.stage >= 1 ? `<span class="is-offset"><i></i>Offset ${state.offsetBitCount} 位：块内第 ${state.offsetBitsText ? Number.parseInt(state.offsetBitsText, 2) : 0} 字节</span>` : "",
+  ].filter(Boolean).join("");
+  const addressBoard = `<div class="co-memory-mapping-address"><div class="co-memory-address-strip">${bitCells}</div><div class="co-memory-field-legend">${legends || `<span>先把 ${state.addressBits} 位地址完整展开</span>`}</div></div>`;
+  const ways = Array.from({ length: state.ways }, (_, way) => {
+    const compared = state.stage >= 4;
+    const matched = compared && way === state.matchingWay;
+    const wayState = !compared ? "等待" : matched ? "命中" : "未命中";
+    return `<div class="co-memory-cache-line ${matched ? "is-hit is-loaded" : compared ? "is-miss" : ""}" data-state="${wayState}"><span>V=${compared ? 1 : "?"}</span><strong>Way ${way}</strong><small>${compared ? `Cache Tag ${state.sampleTags[way]} · ${matched ? "匹配" : "不匹配"}` : "等待并行比较"}</small></div>`;
+  }).join("");
+  const setBoard = state.stage >= 2
+    ? `<div class="co-memory-cache-set is-selected" style="--co-memory-way-count:${state.ways}" data-state="${state.stage >= 4 ? "命中" : "当前"}"><span class="co-memory-cache-set-label">Set ${state.setIndex}<small>Index 只负责选组</small></span>${ways}</div>`
+    : `<div class="co-memory-cache-set is-placeholder" data-state="等待"><span class="co-memory-cache-set-label">Cache</span><div class="co-memory-cache-line"><span>V</span><strong>先拆地址</strong><small>再定位组</small></div></div>`;
+  const route = `<div class="co-memory-mapping-rule"><div><span>Index</span><strong>${state.stage >= 2 ? state.indexBitsText || "无" : "?"}</strong><small>选择 Set</small></div><b aria-hidden="true">→</b><div><span>Tag</span><strong>${state.stage >= 3 ? state.tagBitsText : "?"}</strong><small>组内并行比较</small></div><b aria-hidden="true">→</b><output>${state.stage >= 4 ? `命中 Way ${state.matchingWay}` : "等待比较"}</output></div>`;
+  const content = `<div class="co-memory-scroll" tabindex="0" aria-label="地址字段与 Cache 组相联比较，可横向滚动">${addressBoard}<div class="co-memory-cache-layout"><div class="co-memory-mapping-side">${route}<p>地址不会直接选择 Way；只有 Tag 比较后才能知道命中哪一路。</p></div><div class="co-memory-cache-sets">${setBoard}</div></div></div>`;
+  const metrics = [{ label: "完整地址", value: coMemoryHex(state.address, Math.ceil(state.addressBits / 4)) }];
+  if (state.stage >= 1) metrics.push({ label: "块内偏移", value: `${state.offsetBitCount} 位`, state: state.stage === 1 ? "当前" : "完成" });
+  if (state.stage >= 2) metrics.push({ label: "目标组", value: `Set ${state.setIndex}`, state: state.stage === 2 ? "当前" : "完成" });
+  if (state.stage >= 4) metrics.push({ label: "比较结果", value: `Way ${state.matchingWay} 命中`, state: "命中" });
+  return coMemoryVisual("mapping", "大地址条拆成 Tag｜Index｜Offset，再进入目标 Cache 组", `${state.mappingLabel} · ${state.cacheBytes} B Cache · ${state.blockBytes} B/块`, content, metrics);
+}
+
+function coMemoryReplacementVisual(state) {
+  const finished = state.result === "完成";
+  const references = state.sequence.map((block, index) => {
+    const referenceState = finished || index < state.currentIndex ? "完成" : index === state.currentIndex ? "当前" : "等待";
+    return `<span class="co-memory-reference ${referenceState === "当前" ? "is-current" : referenceState === "完成" ? "is-past" : ""}" data-state="${referenceState}"><strong>${block}</strong><small>${state.labels[index] || `#${index + 1}`}</small></span>`;
+  }).join("");
+  const metadata = (frame) => {
+    if (!frame) return "等待装入";
+    if (state.policy === "fifo") return `装入时刻 ${frame.loadedAt}`;
+    if (state.policy === "lru") return `最近使用 ${frame.lastUsed}`;
+    if (state.policy === "lfu") return `频次 ${frame.count} · 装入 ${frame.loadedAt}`;
+    return "固定种子决定候选帧";
+  };
+  const frameLines = state.frames.map((frame, index) => {
+    const active = index === state.activeFrame;
+    const hit = active && state.result === "命中";
+    const frameState = active ? hit ? "命中" : "未命中" : frame ? "完成" : "等待";
+    return `<div class="co-memory-cache-line ${active ? hit ? "is-hit" : "is-loaded" : ""}" data-state="${frameState}"><span>F${index}<small>V=${frame ? 1 : 0}</small></span><strong>${frame ? `块 ${frame.block}` : "空帧"}</strong><small>${metadata(frame)}</small></div>`;
+  }).join("");
+  const currentBlock = state.currentIndex >= 0 && !finished ? state.sequence[state.currentIndex] : null;
+  const actionState = finished ? "完成" : state.result === "命中" ? "命中" : state.currentIndex >= 0 ? "未命中" : "等待";
+  const action = `<div class="co-memory-replacement-action" data-state="${actionState}"><span>${finished ? "替换结果" : "当前访问"}</span><strong>${finished ? `${state.accesses} 次访问结束` : currentBlock === null ? "等待块号" : `块 ${currentBlock}`}</strong><b aria-hidden="true">→</b><output>${finished ? `命中 ${state.hits} 次 / 未命中 ${state.misses} 次` : state.currentIndex < 0 ? `${state.policyLabel} 元数据已清空` : state.result}${state.evicted === null ? "" : ` · 原块 ${state.evicted} 被淘汰`}</output></div>`;
+  const policyRule = state.policy === "fifo" ? "找装入时间最早者" : state.policy === "lru" ? "找最近最久未使用者" : state.policy === "lfu" ? "找频次最小者；平局淘汰最早装入者" : `用固定种子 ${CO_MEMORY.randomSeed} 产生可重放选择`;
+  const content = `<div class="co-memory-reference-strip" aria-label="块访问序列">${references}</div><div class="co-memory-scroll" tabindex="0" aria-label="替换策略与 Cache 帧，可横向滚动"><div class="co-memory-replacement-board">${action}<div class="co-memory-policy-rule"><span>${state.policyLabel} 规则</span><strong>${policyRule}</strong></div><div class="co-memory-cache-set" style="--co-memory-way-count:${state.frameCount}" data-state="${actionState}"><span class="co-memory-cache-set-label">Cache 帧</span>${frameLines}</div></div></div>`;
+  return coMemoryVisual("replacement", `${state.policyLabel}：未命中且无空帧时才选择牺牲块`, state.policy === "rand" ? `RAND 固定随机种子 ${CO_MEMORY.randomSeed}，重放结果不变` : `${state.policyLabel} 只显示本策略需要的元数据`, content, [
+    { label: "命中", value: `${state.hits}` },
+    { label: "未命中", value: `${state.misses}` },
+    { label: "命中率", value: state.accesses ? `${coMemoryFormat((state.hits / state.accesses) * 100)}%` : "0%" },
+    { label: "刚淘汰", value: state.evicted === null ? "无" : `块 ${state.evicted}`, state: state.evicted === null ? "完成" : "未命中" },
+  ]);
+}
+
+function coMemoryWriteVisual(state) {
+  const finished = state.result === "完成";
+  const currentOperation = state.currentIndex >= 0 && !finished ? state.operations[state.currentIndex] : null;
+  const accessOutcome = state.currentIndex >= 0 && !finished ? state.labels[state.currentIndex] : "";
+  const hit = accessOutcome === "HIT";
+  const miss = accessOutcome === "MISS";
+  const isWrite = currentOperation?.startsWith("W") || false;
+  const touchesMemory = Boolean(state.bufferAction) || /主存/.test(state.result);
+  const references = state.operations.map((operation, index) => {
+    const referenceState = finished || index < state.currentIndex ? "完成" : index === state.currentIndex ? "当前" : "等待";
+    return `<span class="co-memory-reference ${referenceState === "当前" ? "is-current" : referenceState === "完成" ? "is-past" : ""}" data-state="${referenceState}"><strong>${escapeHtml(operation)}</strong><small>${state.labels[index] || `#${index + 1}`}</small></span>`;
+  }).join("");
+  const cacheLine = state.activeLine >= 0 ? state.lines[state.activeLine] : null;
+  const nodeData = [
+    ["CPU", finished ? "序列完成" : currentOperation || "等待请求", finished ? "完成" : currentOperation ? "当前" : "等待", isWrite ? "发出写操作" : currentOperation ? "发出读操作" : ""],
+    ["Cache", state.activeLine >= 0 ? `Line ${state.activeLine}` : `${state.lineCount} 行`, cacheLine?.dirty ? "脏" : hit ? "命中" : miss ? "未命中" : "等待", cacheLine ? `V=1 · 块 ${cacheLine.block} · D=${cacheLine.dirty ? 1 : 0}` : "检查标记与有效位"],
+    ["写缓冲", state.bufferAction || "空", state.bufferAction ? "当前" : "跳过", state.writePolicy === "through" ? "吸收写直达请求" : "只在脏块换出时使用"],
+    ["主存", touchesMemory ? "本步参与" : "本步未访问", touchesMemory ? "当前" : "跳过", state.result],
+  ];
+  const path = `<div class="co-memory-write-path">${nodeData.map(([label, value, nodeState, note]) => `<div class="co-memory-write-node ${coMemoryStateClass(nodeState)}" data-state="${nodeState}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`).join("")}</div>`;
+  const lines = state.lines.map((line, index) => {
+    const active = index === state.activeLine;
+    const lineState = line?.dirty ? "脏" : active ? hit ? "命中" : "未命中" : line ? "完成" : "等待";
+    return `<div class="co-memory-cache-line ${active ? hit ? "is-hit" : "is-loaded" : ""} ${line?.dirty ? "is-dirty" : ""}" data-state="${lineState}"><span>Line ${index}</span><strong>${line ? `V=1 · 块 ${line.block}` : "V=0 · 空"}</strong><small>D=${line?.dirty ? 1 : 0}${active ? ` · ${state.result}` : ""}</small></div>`;
+  }).join("");
+  const resultState = finished ? "完成" : cacheLine?.dirty ? "脏" : hit ? "命中" : miss ? "未命中" : "等待";
+  const content = `<div class="co-memory-reference-strip" aria-label="读写访问序列">${references}</div><div class="co-memory-scroll" tabindex="0" aria-label="CPU、Cache、写缓冲和主存通路，可横向滚动"><div class="co-memory-write-board">${path}<div class="co-memory-write-result" data-state="${resultState}"><span>${finished ? "最终结果" : "本步路径"}</span><strong>${finished ? `主存写 ${state.memoryWrites} 次 · 脏块换出 ${state.dirtyEvictions} 次` : escapeHtml(state.result)}</strong><small>${state.writePolicyLabel}决定命中写向；${state.allocatePolicyLabel}决定写未命中是否调块。</small></div><div class="co-memory-cache-set" style="--co-memory-way-count:${state.lineCount}"><span class="co-memory-cache-set-label">Cache 行</span>${lines}</div></div></div>`;
+  return coMemoryVisual("write", "写策略决定数据走 Cache、写缓冲还是直接到主存", `${state.writePolicyLabel} + ${state.allocatePolicyLabel}`, content, [
+    { label: "主存写入", value: `${state.memoryWrites} 次` },
+    { label: "写缓冲", value: state.bufferAction || "空" },
+    { label: "脏块换出", value: `${state.dirtyEvictions} 次` },
+    { label: "本步判定", value: accessOutcome || "等待", state: resultState },
+  ]);
+}
+
+function coMemoryVirtualVisual(state) {
+  const nodeState = (key) => {
+    if (key === "page" && state.pageTableText === "跳过") return "跳过";
+    if (key === "memory" && state.memoryText === "未访问") return "跳过";
+    if (key === state.active) return key === "page" && state.failed.includes(key) ? "缺页" : "当前";
+    if (state.failed.includes(key)) return key === "page" ? "缺页" : "未命中";
+    if (state.completed.includes(key)) return "完成";
+    return "等待";
+  };
+  const physicalFrame = state.physicalAddress === null ? null : Math.floor(state.physicalAddress / CO_MEMORY.vmPageBytes);
+  const addressTranslation = `<div class="co-memory-address-translation"><div class="co-memory-address-word" data-state="完成"><div class="co-memory-address-field"><span>虚页号 VPN</span><strong>${escapeHtml(state.vpnBits)}</strong><small>${state.vpnBits.length} 位</small></div><div class="co-memory-address-field is-offset"><span>页内偏移</span><strong>${escapeHtml(state.offsetBits)}</strong><small>${state.offsetBits.length} 位</small></div></div><div class="co-memory-translation-arrow">地址转换 →</div><div class="co-memory-address-word" data-state="${state.physicalAddress === null ? "等待" : "完成"}"><div class="co-memory-address-field"><span>物理页框 PFN</span><strong>${physicalFrame === null ? "????????" : coMemoryBinary(physicalFrame, 8)}</strong><small>${physicalFrame === null ? "等待 TLB / 页表" : coMemoryHex(physicalFrame, 2)}</small></div><div class="co-memory-address-field is-offset"><span>页内偏移</span><strong>${escapeHtml(state.offsetBits)}</strong><small>原样保留</small></div></div></div>`;
+  const nodeData = [
+    ["VA", coMemoryHex(state.address, 4), "va", "拆 VPN / Offset"],
+    ["TLB", state.tlbText, "tlb", "快表先查"],
+    ["页表", state.pageTableText, "page", state.pageTableText === "跳过" ? "TLB 命中后绕过" : "检查有效位 V"],
+    ["PA", state.physicalAddress === null ? "等待形成" : coMemoryHex(state.physicalAddress, 4), "pa", "PFN 拼接原 Offset"],
+    ["Cache", state.cacheText, "cache", "用物理地址查块"],
+    ["主存 / 外存", state.memoryText, "memory", /外存/.test(state.memoryText) ? "缺页调入" : "返回主存块"],
+  ];
+  const flow = `<div class="co-memory-scroll" tabindex="0" aria-label="TLB、页表、Cache 与主存访问通路，可横向滚动"><div class="co-memory-vm-flow">${nodeData.map(([label, value, key, note]) => {
+    const visualState = nodeState(key);
+    return `<div class="co-memory-vm-node ${coMemoryStateClass(visualState)}" data-state="${visualState}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`;
+  }).join("")}</div></div>`;
+  const invariant = `<div class="co-memory-invariant" data-state="${state.physicalAddress === null ? "当前" : "完成"}"><strong>始终不变</strong><span>地址转换只替换页号：VA 的页内偏移 ${coMemoryHex(state.offset, 2)} 原样进入 PA。</span></div>`;
+  return coMemoryVisual("vm", "虚拟地址先翻译页号，再用物理地址访问 Cache", state.scenarioLabel, `${addressTranslation}${flow}${invariant}`, [
+    { label: "VPN", value: coMemoryHex(state.vpn, 2) },
+    { label: "页内偏移", value: coMemoryHex(state.offset, 2) },
+    { label: "物理地址", value: state.physicalAddress === null ? "等待形成" : coMemoryHex(state.physicalAddress, 4), state: state.physicalAddress === null ? "等待" : "完成" },
+    { label: "本步结论", value: state.result, state: state.failed.length ? state.failed.includes("page") ? "缺页" : "未命中" : "当前" },
+  ]);
+}
+
+class CoMemoryLab extends CoBaseLab {
+  constructor() { super("等待存储系统实验"); }
+
+  intro(moduleId) {
+    const introductions = {
+      "co-memory-hierarchy": ["存储层次与性能", "发出访问", "判断命中", "计算平均时间"],
+      "co-main-memory": ["主存读写与寻址", "地址进 MAR", "译码选单元", "数据经 MDR"],
+      "co-dram-refresh": ["SRAM、DRAM 与刷新", "读出电荷", "再生写回", "安排刷新"],
+      "co-memory-expansion": ["主存扩展与片选", "算位扩展", "算字扩展", "连接片选线"],
+      "co-memory-interleave": ["多模块交叉存储", "地址分体", "错峰启动", "统计冲突"],
+      "co-external-storage": ["磁盘与 SSD", "定位数据", "完成传输", "比较介质动作"],
+      "co-cache-locality": ["Cache 局部性与性能", "地址分块", "检查命中", "更新命中率"],
+      "co-cache-mapping": ["Cache 地址映射", "切偏移", "切组号", "比较 Tag"],
+      "co-cache-replacement": ["Cache 替换算法", "访问块", "命中或淘汰", "更新元数据"],
+      "co-cache-write": ["Cache 写策略", "判断读写", "处理命中/未命中", "维护脏位"],
+      "co-virtual-memory": ["虚拟存储器与 TLB", "拆 VPN/偏移", "查 TLB/页表", "访问 Cache/主存"],
+    };
+    const [title, ...steps] = introductions[moduleId] || introductions["co-memory-hierarchy"];
+    this.lastSummary = `等待开始：${title}`;
+    const domain = CO_MEMORY_VISUAL_DOMAINS[moduleId] || "hierarchy";
+    return coMemoryDecorateStep(demoStep("实验导览", title, "输入参数或选择推荐案例后，播放器只展示当前一步已经发生的状态。", "返回上一步不会重新随机或改变算法结果。", coMemoryIntroVisual(domain, title, steps)));
+  }
+
+  run(moduleId, input = {}) {
+    const handlers = {
+      "co-memory-hierarchy": coMemoryRunHierarchy,
+      "co-main-memory": coMemoryRunMain,
+      "co-dram-refresh": coMemoryRunRefresh,
+      "co-memory-expansion": coMemoryRunExpansion,
+      "co-memory-interleave": coMemoryRunInterleave,
+      "co-external-storage": coMemoryRunExternal,
+      "co-cache-locality": coMemoryRunLocality,
+      "co-cache-mapping": coMemoryRunMapping,
+      "co-cache-replacement": coMemoryRunReplacement,
+      "co-cache-write": coMemoryRunWrite,
+      "co-virtual-memory": coMemoryRunVirtual,
+    };
+    const handler = handlers[moduleId];
+    if (!handler) throw new Error("未知的存储系统实验。 ");
+    const result = handler(input);
+    this.lastSummary = result.summary;
+    result.steps = result.steps.map((step, index) => {
+      step.summary = index === result.steps.length - 1 ? result.summary : `进行中 · ${step.tag}`;
+      return coMemoryDecorateStep(step);
+    });
+    return result.steps;
+  }
+}
+
+function coMemoryRunHierarchy(input) {
+  const hitPercent = Number(input.hitPercent);
+  const cacheNs = coMemoryAssertPositive(Number(input.cacheNs), "Cache 时间");
+  const memoryNs = coMemoryAssertPositive(Number(input.memoryNs), "主存时间");
+  const memoryCycleNs = coMemoryAssertPositive(Number(input.memoryCycleNs), "主存存取周期");
+  if (memoryCycleNs < memoryNs) throw new Error("主存存取周期不能小于主存存取时间。 ");
+  const transferBytes = coMemoryAssertPowerOfTwo(Number(input.transferBytes), "传送块大小", 1, 1024);
+  const mode = input.mode === "parallel" ? "parallel" : "serial";
+  if (!Number.isFinite(hitPercent) || hitPercent < 0 || hitPercent > 100) throw new Error("命中率必须在 0% 到 100% 之间。 ");
+  const hitRate = hitPercent / 100;
+  const missPathNs = mode === "serial" ? cacheNs + memoryNs : Math.max(cacheNs, memoryNs);
+  const averageNs = (hitRate * cacheNs) + ((1 - hitRate) * missPathNs);
+  const bandwidth = transferBytes / memoryCycleNs;
+  const base = { hitRate, cacheNs, memoryNs, memoryCycleNs, transferBytes, mode, averageNs, bandwidth };
+  const steps = [
+    demoStep("层次", "CPU 先把地址交给存储层次", `命中率 H=${hitPercent}%，Cache=${cacheNs} ns，主存存取时间 Ta=${memoryNs} ns，存取周期 Tm=${memoryCycleNs} ns。`, "越靠近 CPU 越快、越小、单位成本越高；存取周期通常不小于存取时间。", coMemoryHierarchyVisual({ ...base, stage: 0 })),
+    demoStep("命中", "Cache 命中：在上层直接返回", `有 ${hitPercent}% 的访问只需 ${cacheNs} ns，不再继续访问主存。`, `P(hit) = H = ${hitRate}。`, coMemoryHierarchyVisual({ ...base, stage: 1 })),
+    demoStep("未命中", `Cache 未命中：${mode === "serial" ? "再启动主存" : "等待并行主存返回"}`, `未命中路径耗时 ${missPathNs} ns，概率为 ${coMemoryFormat((1 - hitRate) * 100)}%。`, mode === "serial" ? "Tmiss = tc + Ta。" : "Tmiss = max(tc, Ta)。", coMemoryHierarchyVisual({ ...base, stage: 2 })),
+    demoStep("汇总", "平均时间看访问路径，带宽看存取周期", `平均访问时间 ${coMemoryFormat(averageNs)} ns；主存每 ${memoryCycleNs} ns 传送 ${transferBytes} B，理想带宽约 ${coMemoryFormat(bandwidth)} GB/s。`, "Tavg = H×Thit + (1-H)×Tmiss；带宽 = 传送字节数 / 存取周期。", coMemoryHierarchyVisual({ ...base, stage: 3 })),
+  ];
+  return { summary: `平均访问 ${coMemoryFormat(averageNs)} ns · 带宽 ${coMemoryFormat(bandwidth)} GB/s`, steps };
+}
+
+function coMemoryRunMain(input) {
+  const capacityBytes = coMemoryAssertPowerOfTwo(Number(input.capacityBytes), "主存容量", CO_MEMORY.minCapacityBytes, CO_MEMORY.maxCapacityBytes);
+  const wordBytes = coMemoryAssertPowerOfTwo(Number(input.wordBytes), "字长（字节）", 1, 4);
+  if (wordBytes > capacityBytes) throw new Error("字长不能超过主存容量。 ");
+  const addressing = input.addressing === "word" ? "word" : "byte";
+  const operation = input.operation === "write" ? "write" : "read";
+  const accessBytes = addressing === "byte" ? 1 : wordBytes;
+  const unitCount = addressing === "byte" ? capacityBytes : capacityBytes / wordBytes;
+  const unitAddress = Number(input.address);
+  if (!Number.isInteger(unitAddress) || unitAddress < 0 || unitAddress >= unitCount) throw new Error(`地址必须在 0 到 ${unitCount - 1} 之间。`);
+  const byteAddress = addressing === "byte" ? unitAddress : unitAddress * wordBytes;
+  const addressBits = Math.log2(unitCount);
+  const maxValue = (2 ** (accessBytes * 8)) - 1;
+  const writeValue = Number(input.writeValue);
+  if (operation === "write" && (!Number.isInteger(writeValue) || writeValue < 0 || writeValue > maxValue)) throw new Error(`写入数据必须在 0 到 ${maxValue} 之间。`);
+  const beforeValue = ((byteAddress * CO_MEMORY.mainMemoryPatternMultiplier) + CO_MEMORY.mainMemoryPatternBias) % (maxValue + 1);
+  const afterValue = operation === "write" ? writeValue : beforeValue;
+  const accessibleUnits = capacityBytes / accessBytes;
+  const nearbyCount = Math.min(CO_MEMORY.mainMemoryWindowUnits, accessibleUnits);
+  const selectedUnit = byteAddress / accessBytes;
+  const firstNearbyUnit = Math.min(Math.max(0, selectedUnit - 2), accessibleUnits - nearbyCount);
+  const nearby = Array.from({ length: nearbyCount }, (_, index) => {
+    const address = (firstNearbyUnit + index) * accessBytes;
+    return { address, value: ((address * CO_MEMORY.mainMemoryPatternMultiplier) + CO_MEMORY.mainMemoryPatternBias) % (maxValue + 1) };
+  });
+  const addressText = `${coMemoryHex(unitAddress, Math.ceil(addressBits / 4))} / ${coMemoryBinary(unitAddress, addressBits)}`;
+  const base = { capacityBytes, wordBytes, accessBytes, addressing, operation, unitCount, unitAddress, byteAddress, addressBits, beforeValue, afterValue, nearby, addressText };
+  const operationLabel = operation === "read" ? "读" : "写";
+  const steps = [
+    demoStep("寻址", `先确定${addressing === "byte" ? "字节" : "字"}地址范围`, `共有 ${unitCount} 个可寻址单元，所以需要 ${addressBits} 根地址线。`, `2^${addressBits} = ${unitCount} 个地址。`, coMemoryMainVisual({ ...base, stage: 0 })),
+    demoStep("MAR", "CPU 把目标地址送入 MAR", `MAR 锁存地址 ${unitAddress}，数据尚未读出或写入。`, "MAR 只保存地址，不保存数据。", coMemoryMainVisual({ ...base, stage: 1 })),
+    demoStep("译码", "地址译码器选中唯一存储单元", `${addressing === "word" ? `字地址 ${unitAddress} 对应字节首地址 ${byteAddress}` : `字节地址 ${byteAddress}`}。`, addressing === "word" ? "字节首地址 = 字地址 × 每字字节数。" : "按字节寻址时地址直接定位字节。", coMemoryMainVisual({ ...base, stage: 2 })),
+    demoStep("MDR", `${operationLabel}数据先经过 MDR`, operation === "read" ? `选中单元把 ${coMemoryHex(beforeValue, accessBytes * 2)} 送到 MDR。` : `CPU 把 ${coMemoryHex(afterValue, accessBytes * 2)} 送到 MDR，准备写入。`, operation === "read" ? "MDR ← M[MAR]。" : "MDR ← CPU 数据。", coMemoryMainVisual({ ...base, stage: 3 })),
+    demoStep("完成", `${operationLabel}操作完成`, operation === "read" ? `MDR 把 ${coMemoryHex(afterValue, accessBytes * 2)} 返回 CPU。` : `存储单元从 ${coMemoryHex(beforeValue, accessBytes * 2)} 更新为 ${coMemoryHex(afterValue, accessBytes * 2)}。`, operation === "read" ? "CPU ← MDR。" : "M[MAR] ← MDR。", coMemoryMainVisual({ ...base, stage: 4 })),
+  ];
+  return { summary: `${operationLabel}地址 ${unitAddress} · 数据 ${coMemoryHex(afterValue, accessBytes * 2)}`, steps };
+}
+
+function coMemoryRunRefresh(input) {
+  const rows = coMemoryAssertPowerOfTwo(Number(input.rows), "DRAM 行数", 16, 1024);
+  const windowMs = coMemoryAssertPositive(Number(input.windowMs), "刷新周期");
+  const rowCycleUs = coMemoryAssertPositive(Number(input.rowCycleUs), "单行刷新时间");
+  const modes = ["concentrated", "distributed", "async"];
+  const mode = modes.includes(input.mode) ? input.mode : "async";
+  const windowUs = windowMs * 1000;
+  const intervalUs = windowUs / rows;
+  const totalRefreshUs = rows * rowCycleUs;
+  if (totalRefreshUs > windowUs) throw new Error("全部行的刷新时间已经超过刷新窗口，当前参数无法完成刷新。 ");
+  const rowAddressBits = Math.log2(rows);
+  const timeline = Array.from({ length: CO_MEMORY.refreshTimelineSlots }, (_, index) => {
+    if (mode === "concentrated") {
+      const inDeadZone = index >= CO_MEMORY.refreshConcentratedNormalSlots;
+      return { type: inDeadZone ? "刷新" : "读写", time: inDeadZone ? `集中死区 ${index - CO_MEMORY.refreshConcentratedNormalSlots + 1}` : `正常时隙 ${index + 1}` };
+    }
+    if (mode === "distributed") return { type: index % 2 ? "刷新" : "读写", time: `${coMemoryFormat((index + 1) * rowCycleUs)} μs` };
+    const intervalIndex = Math.floor(index / 2) + 1;
+    return { type: index % 2 ? "刷新" : "读写窗口", time: index % 2 ? `${coMemoryFormat(intervalIndex * intervalUs)} μs` : `第 ${intervalIndex} 个间隔` };
+  });
+  const scheduleMetricLabel = mode === "concentrated" ? "集中死区" : mode === "distributed" ? "等效访存周期" : "异步刷新间隔";
+  const scheduleMetricValue = mode === "concentrated" ? `${coMemoryFormat(totalRefreshUs)} μs` : mode === "distributed" ? `${coMemoryFormat(rowCycleUs * 2)} μs` : `${coMemoryFormat(intervalUs)} μs`;
+  const scheduleText = mode === "concentrated"
+    ? `在刷新窗口末尾连续刷新 ${rows} 行，形成 ${coMemoryFormat(totalRefreshUs)} μs 集中死区。`
+    : mode === "distributed"
+      ? `每个 ${rowCycleUs} μs 读写时隙后插入一次刷新时隙，等效访存周期为 ${coMemoryFormat(rowCycleUs * 2)} μs。`
+      : `每隔约 ${coMemoryFormat(intervalUs)} μs 刷新一行，每次只暂停 ${rowCycleUs} μs。`;
+  const scheduleFormula = mode === "concentrated"
+    ? `集中死区 = ${rows} × ${rowCycleUs} μs = ${coMemoryFormat(totalRefreshUs)} μs。`
+    : mode === "distributed"
+      ? `等效访存周期 = ${rowCycleUs} + ${rowCycleUs} = ${coMemoryFormat(rowCycleUs * 2)} μs。`
+      : `异步间隔 = ${windowUs} μs ÷ ${rows} = ${coMemoryFormat(intervalUs)} μs。`;
+  const base = { rows, windowMs, rowCycleUs, mode, intervalUs, totalRefreshUs, rowAddressBits, timeline, scheduleMetricLabel, scheduleMetricValue };
+  const modeLabel = { concentrated: "集中", distributed: "分散", async: "异步" }[mode];
+  const firstRefreshIndex = timeline.findIndex((item) => item.type === "刷新");
+  const steps = [
+    demoStep("结构", "DRAM 用电容保存 0/1，并复用行列地址", `${rows} 行只需 ${rowAddressBits} 根行地址线；先送行地址，再送列地址。`, "行列地址分时复用可以减少地址引脚。", coMemoryRefreshVisual({ ...base, stage: 0, activeIndex: -1 })),
+    demoStep("读出", "感应放大器读出整行，原电荷被破坏", "DRAM 读出会扰动电容，因此读操作不能停在“看见数据”这一步。", "DRAM 是破坏性读出；SRAM 读出不破坏原状态。", coMemoryRefreshVisual({ ...base, stage: 1, activeIndex: -1 })),
+    demoStep("再生", "把刚读出的整行立即写回", "感应放大器放大微弱电荷后，再生写回同一行，恢复存储状态。", "读出 → 放大 → 再生，三者属于同一次 DRAM 行访问。", coMemoryRefreshVisual({ ...base, stage: 2, activeIndex: -1 })),
+    demoStep("刷新", `${modeLabel}刷新安排到时间轴`, scheduleText, scheduleFormula, coMemoryRefreshVisual({ ...base, stage: 3, activeIndex: firstRefreshIndex })),
+    demoStep("完成", "刷新窗口内所有行都获得一次再生", `${modeLabel}刷新改变的是刷新时刻，不改变“每行在窗口内至少刷新一次”的要求。`, `总刷新开销 = ${rows} × ${rowCycleUs} μs = ${coMemoryFormat(totalRefreshUs)} μs。`, coMemoryRefreshVisual({ ...base, stage: 4, activeIndex: timeline.length - 1 })),
+  ];
+  return { summary: `${modeLabel}刷新 · ${scheduleMetricLabel} ${scheduleMetricValue}`, steps };
+}
+
+function coMemoryRunExpansion(input) {
+  const sourceWords = coMemoryAssertPowerOfTwo(Number(input.sourceWords), "芯片字数", 1024, 65536);
+  const targetWords = coMemoryAssertPowerOfTwo(Number(input.targetWords), "目标字数", 1024, 262144);
+  const sourceWidth = coMemoryAssertPowerOfTwo(Number(input.sourceWidth), "芯片位数", 1, 32);
+  const targetWidth = coMemoryAssertPowerOfTwo(Number(input.targetWidth), "目标位数", 1, 64);
+  if (targetWords < sourceWords || targetWords % sourceWords) throw new Error("目标字数必须是芯片字数的整数倍。 ");
+  if (targetWidth < sourceWidth || targetWidth % sourceWidth) throw new Error("目标位数必须是芯片位数的整数倍。 ");
+  const bitGroups = targetWidth / sourceWidth;
+  const wordGroups = targetWords / sourceWords;
+  const chipCount = bitGroups * wordGroups;
+  const sourceAddressBits = Math.log2(sourceWords);
+  const selectBits = Math.log2(wordGroups);
+  const selectedGroup = Math.min(CO_MEMORY.expansionSelectedGroup, wordGroups - 1);
+  const base = { sourceWords, targetWords, sourceWidth, targetWidth, bitGroups, wordGroups, chipCount, sourceAddressBits, selectBits, selectedGroup };
+  const steps = [
+    demoStep("需求", "先比较单片规格与目标主存规格", `单片 ${sourceWords / 1024}K×${sourceWidth}，目标 ${targetWords / 1024}K×${targetWidth}。字数与位数要分开计算。`, "芯片数 = 位扩展倍数 × 字扩展倍数。", coMemoryExpansionVisual({ ...base, stage: 0 })),
+    demoStep("位扩展", `每组并联 ${bitGroups} 片，凑出 ${targetWidth} 位字长`, `这些芯片共用地址线和片选线，各自提供 ${sourceWidth} 位，合并成一个 ${targetWidth} 位数据字。`, `${targetWidth} ÷ ${sourceWidth} = ${bitGroups} 片并联。`, coMemoryExpansionVisual({ ...base, stage: 1 })),
+    demoStep("字扩展", `复制 ${wordGroups} 个字组，凑出 ${targetWords / 1024}K 字`, `每个字组仍有 ${sourceWords / 1024}K 个字；高位地址经过译码后，一次只选中一个字组。`, `${targetWords / 1024}K ÷ ${sourceWords / 1024}K = ${wordGroups} 组。`, coMemoryExpansionVisual({ ...base, stage: 2 })),
+    demoStep("片选", "低位接片内地址，高位负责组选", `A0～A${sourceAddressBits - 1} 接所有芯片的片内地址；${selectBits ? `再用 ${selectBits} 根高位地址译码选择 ${wordGroups} 组` : "无需额外片选地址线"}。`, `总芯片数 = ${bitGroups} × ${wordGroups} = ${chipCount}。`, coMemoryExpansionVisual({ ...base, stage: 3 })),
+  ];
+  return { summary: `${sourceWords / 1024}K×${sourceWidth} → ${targetWords / 1024}K×${targetWidth} · ${chipCount} 片`, steps };
+}
+
+function coMemoryRunInterleave(input) {
+  const bankCount = coMemoryAssertPowerOfTwo(Number(input.bankCount), "存储体数量", 2, 8);
+  const cycleNs = coMemoryAssertPositive(Number(input.cycleNs), "存取周期");
+  const busNs = coMemoryAssertPositive(Number(input.busNs), "总线启动间隔");
+  const mode = input.mode === "high" ? "high" : "low";
+  const sequence = coMemoryAssertSequence(input.sequence);
+  const maxAddress = bankCount * CO_MEMORY.interleaveWordsPerBank;
+  if (sequence.some((address) => address >= maxAddress)) throw new Error(`地址必须在 0 到 ${maxAddress - 1} 之间。`);
+  const bankReady = Array(bankCount).fill(0);
+  const scheduled = [];
+  const labels = Array(sequence.length).fill("");
+  const snapshot = (currentIndex, activeBank = -1, activeWait = 0) => {
+    const totalNs = scheduled.length ? Math.max(...scheduled.map((event) => event.finishNs)) : 0;
+    return { mode, bankCount, cycleNs, busNs, sequence: [...sequence], scheduled: scheduled.map((event) => ({ ...event })), labels: [...labels], bankReady: [...bankReady], currentIndex, activeBank, activeWait, conflicts: scheduled.filter((event) => event.waitNs > 0).length, totalNs };
+  };
+  const steps = [demoStep("编址", mode === "low" ? "低位交叉用地址低位选择存储体" : "高位交叉用地址高位选择存储体", mode === "low" ? "相邻地址轮流落到不同 Bank，适合连续访问流水化。" : `每 ${CO_MEMORY.interleaveWordsPerBank} 个连续地址留在同一 Bank，跨段后才切换。`, mode === "low" ? `bank = address mod ${bankCount}。` : `bank = floor(address / ${CO_MEMORY.interleaveWordsPerBank}) mod ${bankCount}。`, coMemoryInterleaveVisual(snapshot(-1)))];
+  let nextIssueNs = 0;
+  sequence.forEach((address, index) => {
+    const bank = mode === "low" ? address % bankCount : Math.floor(address / CO_MEMORY.interleaveWordsPerBank) % bankCount;
+    const issueNs = nextIssueNs;
+    const startNs = Math.max(issueNs, bankReady[bank]);
+    const waitNs = startNs - issueNs;
+    const finishNs = startNs + cycleNs;
+    bankReady[bank] = finishNs;
+    nextIssueNs = startNs + busNs;
+    scheduled.push({ address, bank, issueNs, startNs, finishNs, waitNs });
+    labels[index] = waitNs ? `Bank ${bank} 冲突` : `Bank ${bank}`;
+    steps.push(demoStep(waitNs ? "体冲突" : "发出访问", `地址 ${address} → Bank ${bank}${waitNs ? `，等待 ${waitNs} ns` : ""}`, waitNs ? `Bank ${bank} 上一次访问尚未结束，本次只能从 ${startNs} ns 开始。` : `Bank ${bank} 空闲，本次在 ${startNs} ns 立即开始。`, `完成时刻 = max(发出时刻, Bank 可用时刻) + ${cycleNs} ns = ${finishNs} ns。`, coMemoryInterleaveVisual(snapshot(index, bank, waitNs))));
+  });
+  const final = snapshot(sequence.length - 1);
+  steps.push(demoStep("汇总", "连续访问调度完成", `总耗时 ${final.totalNs} ns，发生 ${final.conflicts} 次同体冲突。`, "低位交叉只有在相邻请求落入不同存储体时才能形成理想流水。", coMemoryInterleaveVisual(final)));
+  return { summary: `${bankCount} 体${mode === "low" ? "低位" : "高位"}交叉 · ${final.conflicts} 次冲突`, steps };
+}
+
+function coMemorySsdTrace(writes) {
+  const pageCount = CO_MEMORY.ssdBlockCount * CO_MEMORY.ssdPagesPerBlock;
+  const pages = Array(pageCount).fill(null);
+  const mapping = {};
+  const eraseCounts = Array(CO_MEMORY.ssdBlockCount).fill(0);
+  const events = [];
+  let version = 0;
+  const snapshot = (detail) => ({
+    ...detail,
+    writes: [...writes],
+    pages: pages.map((page) => page ? { ...page } : null),
+    mapping: { ...mapping },
+    eraseCounts: [...eraseCounts],
+  });
+  const freeIndices = () => pages.map((page, index) => page ? -1 : index).filter((index) => index >= 0);
+  const invalidCount = (block) => pages.slice(block * CO_MEMORY.ssdPagesPerBlock, (block + 1) * CO_MEMORY.ssdPagesPerBlock).filter((page) => page && !page.valid).length;
+
+  events.push(snapshot({ phase: "start", stageLabel: "物理页初始为空，FTL 映射表尚未建立", currentIndex: -1, activePhysical: -1, labels: Array(writes.length).fill("") }));
+  const labels = Array(writes.length).fill("");
+  writes.forEach((logical, currentIndex) => {
+    const candidates = Array.from({ length: CO_MEMORY.ssdBlockCount }, (_, block) => block)
+      .filter((block) => invalidCount(block) > 0)
+      .sort((left, right) => invalidCount(right) - invalidCount(left) || eraseCounts[left] - eraseCounts[right] || left - right);
+    if (freeIndices().length <= CO_MEMORY.ssdPagesPerBlock && candidates.length) {
+      const victim = candidates[0];
+      const start = victim * CO_MEMORY.ssdPagesPerBlock;
+      const end = start + CO_MEMORY.ssdPagesPerBlock;
+      const validPages = pages.slice(start, end).map((page, offset) => ({ page, physical: start + offset })).filter(({ page }) => page?.valid);
+      const copyTargets = freeIndices().filter((physical) => physical < start || physical >= end);
+      if (copyTargets.length < validPages.length) throw new Error("SSD 教学模型缺少可用于垃圾回收的预留页。 ");
+      validPages.forEach(({ page }, index) => {
+        const target = copyTargets[index];
+        pages[target] = { ...page, version: ++version };
+        mapping[page.logical] = target;
+      });
+      for (let physical = start; physical < end; physical += 1) pages[physical] = null;
+      eraseCounts[victim] += 1;
+      events.push(snapshot({ phase: "gc", stageLabel: `垃圾回收：搬走 ${validPages.length} 个有效页并擦除 B${victim}`, currentIndex: Math.max(currentIndex - 1, -1), activePhysical: start, labels: [...labels], victim }));
+    }
+
+    const oldPhysical = Object.prototype.hasOwnProperty.call(mapping, logical) ? mapping[logical] : null;
+    if (oldPhysical !== null) pages[oldPhysical].valid = false;
+    const target = freeIndices()[0];
+    if (target === undefined) throw new Error("SSD 教学模型没有空闲物理页。 ");
+    pages[target] = { logical, valid: true, dirty: true, version: ++version };
+    mapping[logical] = target;
+    labels[currentIndex] = oldPhysical === null ? `P${target}` : `P${oldPhysical}→P${target}`;
+    events.push(snapshot({ phase: "write", stageLabel: oldPhysical === null ? `首次写 L${logical}：FTL 建立 L${logical} → P${target}` : `改写 L${logical}：旧 P${oldPhysical} 失效，新数据写入 P${target}`, currentIndex, activePhysical: target, labels: [...labels], oldPhysical }));
+  });
+  events.push(snapshot({ phase: "done", stageLabel: "所有逻辑写入完成；有效页位置以 FTL 映射为准", currentIndex: writes.length - 1, activePhysical: -1, labels: [...labels] }));
+  return events;
+}
+
+function coMemoryRunExternal(input) {
+  const mode = input.mode === "ssd" ? "ssd" : "disk";
+  if (mode === "ssd") {
+    const writes = coMemoryAssertSequence(input.writes, { label: "逻辑页写入序列" });
+    if (writes.some((logical) => logical >= CO_MEMORY.ssdLogicalPages)) throw new Error(`逻辑页号必须在 0 到 ${CO_MEMORY.ssdLogicalPages - 1} 之间。`);
+    const events = coMemorySsdTrace(writes);
+    const steps = events.map((state) => {
+      if (state.phase === "start") return demoStep("FTL", "SSD 不能原地覆盖页", "FTL 保存逻辑页到物理页的映射；新盘的物理页均为空闲。", "写入以页为单位，擦除以块为单位。", coMemoryStorageVisual({ ...state, mode }));
+      if (state.phase === "gc") return demoStep("垃圾回收", state.stageLabel, "选择失效页最多的块，把仍有效的页搬到预留空间，再整块擦除。相同收益时优先擦除次数更少的块。", "页可编程，块才可擦除；磨损均衡要避免总擦同一块。", coMemoryStorageVisual({ ...state, mode }));
+      if (state.phase === "done") return demoStep("完成", "FTL 映射给出每个逻辑页的最新版本", `共执行 ${writes.length} 次逻辑页写入，产生 ${state.eraseCounts.reduce((sum, value) => sum + value, 0)} 次块擦除。`, "读取逻辑页时只查 FTL 指向的有效物理页。", coMemoryStorageVisual({ ...state, mode }));
+      return demoStep("页写入", state.stageLabel, state.oldPhysical === null ? "空闲物理页可以直接编程。" : "NAND Flash 不能在原页直接覆盖，因此旧页只标记失效。", state.oldPhysical === null ? "FTL[L] ← 新物理页。" : "旧页失效；FTL[L] ← 新物理页。", coMemoryStorageVisual({ ...state, mode }));
+    });
+    const final = events.at(-1);
+    return { summary: `SSD ${writes.length} 次写入 · ${final.eraseCounts.reduce((sum, value) => sum + value, 0)} 次擦除`, steps };
+  }
+  const tracks = Number(input.tracks);
+  const surfaces = Number(input.surfaces);
+  const sectorsPerTrack = Number(input.sectorsPerTrack);
+  const sectorBytes = coMemoryAssertPowerOfTwo(Number(input.sectorBytes), "扇区字节数", 128, 4096);
+  const requestedSectors = Number(input.requestedSectors);
+  const seekMs = coMemoryAssertPositive(Number(input.seekMs), "平均寻道时间");
+  const rpm = coMemoryAssertPositive(Number(input.rpm), "转速");
+  const transferMBps = coMemoryAssertPositive(Number(input.transferMBps), "传输率");
+  if (![tracks, surfaces, sectorsPerTrack, requestedSectors].every((value) => Number.isInteger(value) && value > 0)) throw new Error("柱面、盘面、扇区和传输扇区数必须是正整数。 ");
+  if (requestedSectors > sectorsPerTrack) throw new Error("单次连续传输扇区数不能超过每道扇区数。 ");
+  const capacityBytes = tracks * surfaces * sectorsPerTrack * sectorBytes;
+  const capacityGB = capacityBytes / 1e9;
+  const rotationMs = 30000 / rpm;
+  const transferBytes = requestedSectors * sectorBytes;
+  const transferMs = (transferBytes / (transferMBps * 1e6)) * 1000;
+  const totalMs = seekMs + rotationMs + transferMs;
+  const base = { mode, tracks, surfaces, sectorsPerTrack, sectorBytes, requestedSectors, seekMs, rpm, transferMBps, capacityGB, rotationMs, transferBytes, transferMs, totalMs };
+  const steps = [
+    demoStep("容量", "柱面 × 盘面 × 每道扇区 × 扇区字节数", `磁盘容量约 ${coMemoryFormat(capacityGB)} GB。`, "容量 = 柱面数 × 盘面数 × 每道扇区数 × 每扇区字节数。", coMemoryStorageVisual({ ...base, stage: 0 })),
+    demoStep("寻道", "磁头先移动到目标磁道", `平均寻道耗时 ${seekMs} ms，通常是机械磁盘访问的重要组成。`, "寻道时间取决于磁臂移动距离。", coMemoryStorageVisual({ ...base, stage: 1 })),
+    demoStep("旋转", "等待目标扇区转到磁头下方", `${rpm} RPM 时转一圈用 ${coMemoryFormat(60000 / rpm)} ms，平均等待半圈 ${coMemoryFormat(rotationMs)} ms。`, "平均旋转等待 = 30 000 / RPM（ms）。", coMemoryStorageVisual({ ...base, stage: 2 })),
+    demoStep("传输", `连续传输 ${requestedSectors} 个扇区`, `${coMemoryFormat(transferBytes / 1024)} KiB 按 ${transferMBps} MB/s 传输，用时 ${coMemoryFormat(transferMs)} ms。`, "传输时间 = 数据量 / 传输率。", coMemoryStorageVisual({ ...base, stage: 3 })),
+    demoStep("汇总", "三段时间相加得到平均访问时间", `寻道 ${seekMs} + 旋转 ${coMemoryFormat(rotationMs)} + 传输 ${coMemoryFormat(transferMs)} = ${coMemoryFormat(totalMs)} ms。`, "Taccess = Tseek + Trotation + Ttransfer。", coMemoryStorageVisual({ ...base, stage: 4 })),
+  ];
+  return { summary: `磁盘平均访问 ${coMemoryFormat(totalMs)} ms`, steps };
+}
+
+function coMemoryRunLocality(input) {
+  const sequence = coMemoryAssertSequence(input.sequence);
+  const blockBytes = coMemoryAssertPowerOfTwo(Number(input.blockBytes), "块长", 1, 16);
+  const lineCount = coMemoryAssertPowerOfTwo(Number(input.lineCount), "Cache 行数", 2, 8);
+  const cacheNs = coMemoryAssertPositive(Number(input.cacheNs), "Cache 时间");
+  const memoryNs = coMemoryAssertPositive(Number(input.memoryNs), "主存时间");
+  const lines = Array(lineCount).fill(null);
+  const seen = new Set();
+  const seenAddresses = new Set();
+  const labels = Array(sequence.length).fill("");
+  let hits = 0;
+  const snapshot = (currentIndex, activeLine = -1, hit = false, result = "等待访问") => {
+    const accesses = Math.max(currentIndex + 1, 0);
+    const averageNs = accesses ? cacheNs + ((1 - (hits / accesses)) * memoryNs) : 0;
+    return { sequence: [...sequence], blockBytes, lineCount, cacheNs, memoryNs, lines: [...lines], labels: [...labels], currentIndex, activeLine, hit, result, hits, accesses, averageNs };
+  };
+  const steps = [demoStep("局部性", "一个块会把相邻字节一起带入 Cache", `块长 ${blockBytes} B；地址连续时，后续地址可能直接命中刚调入的同一块。`, "块号 = floor(地址 / 块长)。", coMemoryLocalityVisual(snapshot(-1)))];
+  sequence.forEach((address, index) => {
+    const block = Math.floor(address / blockBytes);
+    const line = block % lineCount;
+    const hit = lines[line] === block;
+    const firstSeen = !seen.has(block);
+    const repeatedAddress = seenAddresses.has(address);
+    const adjacentAccess = index > 0 && Math.abs(address - sequence[index - 1]) === 1;
+    if (hit) hits += 1;
+    else lines[line] = block;
+    const relation = repeatedAddress ? "时间局部性" : !firstSeen || adjacentAccess ? "空间局部性" : "首次访问";
+    seen.add(block);
+    seenAddresses.add(address);
+    const result = hit ? `命中 · ${relation}` : firstSeen ? `冷未命中 · ${relation}` : `再次未命中 · ${relation}`;
+    labels[index] = hit ? "HIT" : "MISS";
+    steps.push(demoStep(hit ? "命中" : "未命中", `地址 ${address} → 块 ${block} → Line ${line}`, hit ? `Line ${line} 已保存块 ${block}，直接读取。` : `Line ${line} 未保存块 ${block}，从主存调入整个 ${blockBytes} B 块。`, hit ? "命中：valid 且块号相同。" : `未命中代价：先查 Cache，再访问主存 ${memoryNs} ns。`, coMemoryLocalityVisual(snapshot(index, line, hit, result))));
+  });
+  const final = snapshot(sequence.length - 1);
+  steps.push(demoStep("汇总", "命中率把局部性转化为性能", `${sequence.length} 次访问命中 ${hits} 次，命中率 ${coMemoryFormat((hits / sequence.length) * 100)}%，平均访问约 ${coMemoryFormat(final.averageNs)} ns。`, "Tavg = tc + (1-H)×tm。", coMemoryLocalityVisual(final)));
+  return { summary: `Cache 命中率 ${coMemoryFormat((hits / sequence.length) * 100)}% · ${coMemoryFormat(final.averageNs)} ns`, steps };
+}
+
+function coMemoryRunMapping(input) {
+  const addressBits = Number(input.addressBits);
+  if (!Number.isInteger(addressBits) || addressBits < CO_MEMORY.minAddressBits || addressBits > CO_MEMORY.maxAddressBits) throw new Error(`地址位数必须在 ${CO_MEMORY.minAddressBits} 到 ${CO_MEMORY.maxAddressBits} 之间。`);
+  const cacheBytes = coMemoryAssertPowerOfTwo(Number(input.cacheBytes), "Cache 容量", 16, 4096);
+  const blockBytes = coMemoryAssertPowerOfTwo(Number(input.blockBytes), "块长", 1, 256);
+  if (blockBytes > cacheBytes) throw new Error("块长不能超过 Cache 容量。 ");
+  const lineCount = cacheBytes / blockBytes;
+  const ways = input.ways === "full" ? lineCount : Number(input.ways);
+  if (!coMemoryIsPowerOfTwo(ways) || ways < 1 || ways > lineCount) throw new Error("相联度必须是 1、2、4 或全相联，并且不能超过 Cache 行数。 ");
+  const setCount = lineCount / ways;
+  const address = Number(input.address);
+  if (!Number.isInteger(address) || address < 0 || address >= 2 ** addressBits) throw new Error(`地址必须在 0 到 ${2 ** addressBits - 1} 之间。`);
+  const offsetBitCount = Math.log2(blockBytes);
+  const indexBitCount = Math.log2(setCount);
+  if (offsetBitCount + indexBitCount >= addressBits) {
+    throw new Error("当前 Cache 容量与相联度没有为 Tag 留下至少 1 位，请增大地址位数或减小 Cache。 ");
+  }
+  const tagBitCount = addressBits - offsetBitCount - indexBitCount;
+  const bits = coMemoryBinary(address, addressBits);
+  const tagBitsText = bits.slice(0, tagBitCount);
+  const indexBitsText = indexBitCount ? bits.slice(tagBitCount, tagBitCount + indexBitCount) : "";
+  const offsetBitsText = offsetBitCount ? bits.slice(-offsetBitCount) : "";
+  const setIndex = indexBitCount ? Number.parseInt(indexBitsText, 2) : 0;
+  const matchingWay = setIndex % ways;
+  const tagValue = tagBitsText ? Number.parseInt(tagBitsText, 2) : 0;
+  const tagSpace = 2 ** tagBitCount;
+  const sampleTags = Array.from({ length: ways }, (_, way) => {
+    if (way === matchingWay) return tagBitsText;
+    const nonMatchingOffset = (way % (tagSpace - 1)) + 1;
+    return coMemoryBinary((tagValue + nonMatchingOffset) % tagSpace, tagBitCount);
+  });
+  const mappingLabel = ways === lineCount ? "全相联" : ways === 1 ? "直接映射" : `${ways} 路组相联`;
+  const base = { addressBits, cacheBytes, blockBytes, lineCount, ways, setCount, address, offsetBitCount, indexBitCount, tagBitCount, bits, tagBitsText, indexBitsText, offsetBitsText, setIndex, matchingWay, sampleTags, mappingLabel };
+  const steps = [
+    demoStep("地址", "先把地址写成固定宽度二进制", `${coMemoryHex(address, Math.ceil(addressBits / 4))} 展开为 ${bits}。`, `地址总位数 = ${addressBits}。`, coMemoryMappingVisual({ ...base, stage: 0 })),
+    demoStep("块内偏移", `最低 ${offsetBitCount} 位选择块内字节`, offsetBitCount ? `Offset=${offsetBitsText}，表示块内第 ${Number.parseInt(offsetBitsText, 2)} 个字节。` : "块长为 1 B，不需要块内偏移位。", `Offset 位数 = log₂${blockBytes} = ${offsetBitCount}。`, coMemoryMappingVisual({ ...base, stage: 1 })),
+    demoStep("组索引", setCount === 1 ? "全相联只有一组，不需要 Index" : `接下来的 ${indexBitCount} 位定位 Set ${setIndex}`, setCount === 1 ? "所有 Cache 行都属于同一组，Tag 要与所有行并行比较。" : `Index=${indexBitsText}，只在 Set ${setIndex} 的 ${ways} 路中比较。`, `Index 位数 = log₂${setCount} = ${indexBitCount}。`, coMemoryMappingVisual({ ...base, stage: 2 })),
+    demoStep("标记", `剩余高 ${tagBitCount} 位是 Tag`, `Tag=${tagBitsText}，它用来区分映射到同一组的不同主存块。`, `Tag 位数 = ${addressBits} - ${indexBitCount} - ${offsetBitCount} = ${tagBitCount}。`, coMemoryMappingVisual({ ...base, stage: 3 })),
+    demoStep("比较", `Set ${setIndex} 内 ${ways} 路并行比较 Tag`, `Way ${matchingWay} 的有效标记与地址 Tag 一致，因此本例命中该路。`, "命中 = Valid ∧ (地址 Tag = Cache Tag)。", coMemoryMappingVisual({ ...base, stage: 4 })),
+  ];
+  return { summary: `${mappingLabel} · Tag/Index/Offset=${tagBitCount}/${indexBitCount}/${offsetBitCount}`, steps };
+}
+
+function coMemoryRunReplacement(input) {
+  const sequence = coMemoryAssertSequence(input.sequence, { label: "块访问序列" });
+  const frameCount = Number(input.frameCount);
+  if (!Number.isInteger(frameCount) || frameCount < 2 || frameCount > 6) throw new Error("Cache 帧数必须在 2 到 6 之间。 ");
+  const policies = ["fifo", "lru", "lfu", "rand"];
+  const policy = policies.includes(input.policy) ? input.policy : "lru";
+  const policyLabel = { fifo: "FIFO", lru: "LRU", lfu: "LFU", rand: "RAND" }[policy];
+  const frames = Array(frameCount).fill(null);
+  const labels = Array(sequence.length).fill("");
+  let hits = 0;
+  let misses = 0;
+  let randomState = CO_MEMORY.randomSeed >>> 0;
+  const nextRandom = () => {
+    randomState = ((CO_MEMORY.randomMultiplier * randomState) + CO_MEMORY.randomIncrement) >>> 0;
+    return randomState / CO_MEMORY.randomModulus;
+  };
+  const snapshot = (currentIndex, activeFrame = -1, result = "等待访问", evicted = null) => ({
+    sequence: [...sequence], frameCount, policy, policyLabel, frames: frames.map((frame) => frame ? { ...frame } : null), labels: [...labels], currentIndex, activeFrame, result, evicted, hits, misses, accesses: Math.max(currentIndex + 1, 0), randomState,
+  });
+  const steps = [demoStep("初始化", `${policyLabel}：准备 ${frameCount} 个 Cache 帧`, policy === "rand" ? `随机替换使用固定种子 ${CO_MEMORY.randomSeed}，所以每次重放选择相同。` : "元数据初始为空，第一次访问必然未命中。", policy === "lfu" ? "LFU 平局时淘汰最早装入者。" : `${policyLabel} 只在未命中且无空帧时选择牺牲块。`, coMemoryReplacementVisual(snapshot(-1)))];
+  sequence.forEach((block, time) => {
+    const hitIndex = frames.findIndex((frame) => frame?.block === block);
+    let activeFrame = hitIndex;
+    let evicted = null;
+    let result;
+    if (hitIndex >= 0) {
+      hits += 1;
+      frames[hitIndex].lastUsed = time;
+      frames[hitIndex].count += 1;
+      result = "命中";
+      labels[time] = "HIT";
+    } else {
+      misses += 1;
+      activeFrame = frames.findIndex((frame) => frame === null);
+      if (activeFrame < 0) {
+        if (policy === "fifo") activeFrame = frames.reduce((best, frame, index) => frame.loadedAt < frames[best].loadedAt ? index : best, 0);
+        if (policy === "lru") activeFrame = frames.reduce((best, frame, index) => frame.lastUsed < frames[best].lastUsed ? index : best, 0);
+        if (policy === "lfu") activeFrame = frames.reduce((best, frame, index) => frame.count < frames[best].count || (frame.count === frames[best].count && frame.loadedAt < frames[best].loadedAt) ? index : best, 0);
+        if (policy === "rand") activeFrame = Math.floor(nextRandom() * frameCount);
+        evicted = frames[activeFrame].block;
+      }
+      frames[activeFrame] = { block, loadedAt: time, lastUsed: time, count: 1 };
+      result = evicted === null ? "未命中，装入空帧" : `未命中，淘汰块 ${evicted}`;
+      labels[time] = "MISS";
+    }
+    const rule = policy === "fifo" ? "比较装入时刻" : policy === "lru" ? "比较最近使用时刻" : policy === "lfu" ? "先比较频次，平局再比较装入时刻" : `固定伪随机状态=${randomState}`;
+    steps.push(demoStep(hitIndex >= 0 ? "命中" : "未命中", `访问块 ${block}：${result}`, hitIndex >= 0 ? `块 ${block} 已在 Frame ${activeFrame}，只更新使用元数据。` : evicted === null ? `仍有空帧，块 ${block} 直接装入 Frame ${activeFrame}。` : `Cache 已满，按 ${policyLabel} 选择 Frame ${activeFrame}。`, hitIndex >= 0 ? "命中时不执行替换。" : `替换依据：${rule}。`, coMemoryReplacementVisual(snapshot(time, activeFrame, hitIndex >= 0 ? "命中" : "未命中", evicted))));
+  });
+  const final = snapshot(sequence.length - 1, -1, "完成", null);
+  steps.push(demoStep("汇总", `${policyLabel} 演示完成`, `${sequence.length} 次访问命中 ${hits} 次、未命中 ${misses} 次，命中率 ${coMemoryFormat((hits / sequence.length) * 100)}%。`, "命中率 = 命中次数 / 总访问次数。", coMemoryReplacementVisual(final)));
+  return { summary: `${policyLabel} · 命中率 ${coMemoryFormat((hits / sequence.length) * 100)}%`, steps };
+}
+
+function coMemoryRunWrite(input) {
+  const operations = Array.isArray(input.operations) ? input.operations.map((operation) => String(operation).toUpperCase()) : [];
+  if (operations.length < CO_MEMORY.minSequenceItems || operations.length > CO_MEMORY.maxSequenceItems) throw new Error(`读写序列需要 ${CO_MEMORY.minSequenceItems} 到 ${CO_MEMORY.maxSequenceItems} 项。`);
+  if (operations.some((operation) => !/^[RW]\d+$/.test(operation))) throw new Error("读写序列使用 R0、W1 的格式。 ");
+  const lineCount = coMemoryAssertPowerOfTwo(Number(input.lineCount), "Cache 行数", 2, 8);
+  const writePolicy = input.writePolicy === "through" ? "through" : "back";
+  const allocatePolicy = input.allocatePolicy === "no-allocate" ? "no-allocate" : "allocate";
+  const writePolicyLabel = writePolicy === "through" ? "写直达" : "写回";
+  const allocatePolicyLabel = allocatePolicy === "allocate" ? "写分配" : "非写分配";
+  const lines = Array(lineCount).fill(null);
+  const labels = Array(operations.length).fill("");
+  let memoryWrites = 0;
+  let dirtyEvictions = 0;
+  const snapshot = (currentIndex, activeLine = -1, result = "等待访问", bufferAction = "") => ({
+    operations: [...operations], lineCount, writePolicy, allocatePolicy, writePolicyLabel, allocatePolicyLabel, lines: lines.map((line) => line ? { ...line } : null), labels: [...labels], currentIndex, activeLine, result, bufferAction, memoryWrites, dirtyEvictions,
+  });
+  const steps = [demoStep("策略", `${writePolicyLabel} + ${allocatePolicyLabel}`, writePolicy === "through" ? "写命中时 Cache 与主存同时更新，写缓冲吸收较慢的主存写。" : "写命中时只改 Cache 并置脏位，直到换出才写回主存。", allocatePolicy === "allocate" ? "写未命中先调块，再在 Cache 中写。" : "写未命中绕过 Cache，直接写主存。", coMemoryWriteVisual(snapshot(-1)))];
+  operations.forEach((operation, index) => {
+    const isWrite = operation.startsWith("W");
+    const block = Number(operation.slice(1));
+    const lineIndex = block % lineCount;
+    const current = lines[lineIndex];
+    const hit = current?.block === block;
+    let result = hit ? `${isWrite ? "写" : "读"}命中` : `${isWrite ? "写" : "读"}未命中`;
+    let bufferAction = "";
+    if (!isWrite) {
+      if (!hit) {
+        if (current?.dirty) {
+          memoryWrites += 1;
+          dirtyEvictions += 1;
+          bufferAction = `脏块 ${current.block} 先写回`;
+        }
+        lines[lineIndex] = { block, dirty: false };
+        result += "，从主存调块";
+      }
+    } else if (hit) {
+      if (writePolicy === "through") {
+        memoryWrites += 1;
+        lines[lineIndex].dirty = false;
+        bufferAction = `W${block} 进入写缓冲`;
+        result += "，同步写主存";
+      } else {
+        lines[lineIndex].dirty = true;
+        result += "，置 D=1";
+      }
+    } else if (allocatePolicy === "no-allocate") {
+      memoryWrites += 1;
+      bufferAction = `W${block} 绕过 Cache`;
+      result += "，直接写主存";
+    } else {
+      if (current?.dirty) {
+        memoryWrites += 1;
+        dirtyEvictions += 1;
+        bufferAction = `先写回脏块 ${current.block}`;
+      }
+      lines[lineIndex] = { block, dirty: writePolicy === "back" };
+      if (writePolicy === "through") {
+        memoryWrites += 1;
+        bufferAction = `调块后 W${block} 写主存`;
+      }
+      result += writePolicy === "back" ? "，调块并置 D=1" : "，调块后同步写主存";
+    }
+    labels[index] = hit ? "HIT" : "MISS";
+    const missRule = isWrite && !hit ? (allocatePolicy === "allocate" ? "写分配：先调入 Cache。" : "非写分配：绕过 Cache。") : "";
+    steps.push(demoStep(hit ? "命中" : "未命中", `${operation}：${result}`, `块 ${block} 映射到 Line ${lineIndex}。${bufferAction ? ` ${bufferAction}。` : ""}`, `${writePolicyLabel}决定命中时写到哪里；${allocatePolicyLabel}决定写未命中时是否调块。${missRule}`, coMemoryWriteVisual(snapshot(index, lineIndex, result, bufferAction))));
+  });
+  const final = snapshot(operations.length - 1, -1, "完成", "");
+  steps.push(demoStep("汇总", "观察主存写次数和最终脏位", `共发生 ${memoryWrites} 次主存写入、${dirtyEvictions} 次脏块换出。`, "写直达减少脏块管理；写回减少主存写次数。", coMemoryWriteVisual(final)));
+  return { summary: `${writePolicyLabel}+${allocatePolicyLabel} · 主存写 ${memoryWrites} 次`, steps };
+}
+
+function coMemoryRunVirtual(input) {
+  const scenarios = ["tlb-hit", "cache-miss", "page-hit", "page-fault"];
+  const scenario = scenarios.includes(input.scenario) ? input.scenario : "tlb-hit";
+  const address = Number(input.address);
+  const maxAddress = 2 ** CO_MEMORY.vmAddressBits;
+  if (!Number.isInteger(address) || address < 0 || address >= maxAddress) throw new Error(`虚拟地址必须在 0 到 ${maxAddress - 1} 之间。`);
+  const offsetBitCount = Math.log2(CO_MEMORY.vmPageBytes);
+  const vpn = Math.floor(address / CO_MEMORY.vmPageBytes);
+  const offset = address % CO_MEMORY.vmPageBytes;
+  const vpnBits = coMemoryBinary(vpn, CO_MEMORY.vmAddressBits - offsetBitCount);
+  const offsetBits = coMemoryBinary(offset, offsetBitCount);
+  const scenarioLabel = { "tlb-hit": "TLB 命中 + Cache 命中", "cache-miss": "TLB 命中 + Cache 未命中", "page-hit": "TLB 未命中 + 页表命中", "page-fault": "页表无效 + 缺页调入" }[scenario];
+  const tlbHit = scenario === "tlb-hit" || scenario === "cache-miss";
+  const pageFault = scenario === "page-fault";
+  const cacheHit = scenario === "tlb-hit";
+  let pfn = ((vpn * CO_MEMORY.vmPfnMultiplier) + CO_MEMORY.vmPfnBias) % CO_MEMORY.vmPhysicalFrameCount;
+  let physicalAddress = null;
+  const base = { scenario, scenarioLabel, address, vpn, offset, vpnBits, offsetBits };
+  const makeState = ({ active, completed = [], failed = [], tlbText = "未检查", pageTableText = "未检查", cacheText = "未检查", memoryText = "未访问", result = "等待地址转换" }) => ({ ...base, active, completed: [...completed], failed: [...failed], tlbText, pageTableText, cacheText, memoryText, result, physicalAddress });
+  const steps = [demoStep("拆分", "虚拟地址先拆成 VPN 与页内偏移", `VA=${coMemoryHex(address, 4)}，VPN=${coMemoryHex(vpn, 2)}，页内偏移=${coMemoryHex(offset, 2)}。`, `页大小 ${CO_MEMORY.vmPageBytes} B，所以偏移占 ${offsetBitCount} 位。`, coMemoryVirtualVisual(makeState({ active: "va", result: "地址字段已拆分" })) )];
+  if (tlbHit) {
+    steps.push(demoStep("TLB 命中", "TLB 直接给出物理页框号", `VPN ${coMemoryHex(vpn, 2)} 在 TLB 中命中，得到 PFN=${coMemoryHex(pfn, 2)}，无需访问内存中的页表。`, "TLB 保存最近使用的页表项。", coMemoryVirtualVisual(makeState({ active: "tlb", completed: ["va"], tlbText: `HIT → PFN ${coMemoryHex(pfn, 2)}`, pageTableText: "跳过", result: "TLB 命中" }))));
+  } else {
+    steps.push(demoStep("TLB 未命中", "TLB 中没有当前 VPN", "这不是缺页，只表示快表里没有缓存该页表项，下一步必须查页表。", "TLB miss ≠ page fault。", coMemoryVirtualVisual(makeState({ active: "tlb", completed: ["va"], failed: ["tlb"], tlbText: "MISS", result: "转查页表" }))));
+    if (pageFault) {
+      steps.push(demoStep("缺页", "页表项有效位为 0", `VPN ${coMemoryHex(vpn, 2)} 当前不在主存，CPU 产生缺页异常。`, "页表项 V=0 → 缺页；操作系统接管。", coMemoryVirtualVisual(makeState({ active: "page", completed: ["va"], failed: ["tlb", "page"], tlbText: "MISS", pageTableText: "V=0", result: "缺页异常" }))));
+      pfn = (pfn + CO_MEMORY.vmFaultFrameDelta) % CO_MEMORY.vmPhysicalFrameCount;
+      steps.push(demoStep("调页", "操作系统从外存调入空闲页框", `页面被装入 PFN=${coMemoryHex(pfn, 2)}，页表项和 TLB 随后更新。`, "调页完成后重新执行引发缺页的访存指令。", coMemoryVirtualVisual(makeState({ active: "memory", completed: ["va", "page"], failed: ["tlb"], tlbText: `更新 PFN ${coMemoryHex(pfn, 2)}`, pageTableText: `V=1 / PFN ${coMemoryHex(pfn, 2)}`, memoryText: "外存 → 主存", result: "缺页处理完成" }))));
+    } else {
+      steps.push(demoStep("页表命中", "页表项有效，补入 TLB", `页表项 V=1，得到 PFN=${coMemoryHex(pfn, 2)}，本次不访问外存。`, "页表命中后可把该项写入 TLB。", coMemoryVirtualVisual(makeState({ active: "page", completed: ["va"], failed: ["tlb"], tlbText: "MISS，随后补入", pageTableText: `V=1 / PFN ${coMemoryHex(pfn, 2)}`, result: "页表命中" }))));
+    }
+  }
+  physicalAddress = (pfn * CO_MEMORY.vmPageBytes) + offset;
+  steps.push(demoStep("形成 PA", "物理页框号与原页内偏移拼接", `PFN=${coMemoryHex(pfn, 2)}，偏移仍为 ${coMemoryHex(offset, 2)}，所以 PA=${coMemoryHex(physicalAddress, 4)}。`, "地址转换只替换页号，页内偏移一位不变。", coMemoryVirtualVisual(makeState({ active: "pa", completed: ["va", "tlb", "page"], failed: [], tlbText: tlbHit ? `HIT → PFN ${coMemoryHex(pfn, 2)}` : "已补入", pageTableText: pageFault ? "调页后 V=1" : tlbHit ? "跳过" : "V=1", result: "物理地址已形成" }))));
+  const cacheBlock = Math.floor(physicalAddress / CO_MEMORY.vmCacheBlockBytes);
+  const cacheText = cacheHit ? `HIT · 块 ${coMemoryHex(cacheBlock, 3)}` : `MISS · 块 ${coMemoryHex(cacheBlock, 3)}`;
+  steps.push(demoStep(cacheHit ? "Cache 命中" : "Cache 未命中", cacheHit ? "物理地址在 Cache 中命中" : "Cache 中没有目标主存块", cacheHit ? "处理器直接从 Cache 取得数据，访问结束。" : `主存把包含 PA=${coMemoryHex(physicalAddress, 4)} 的 ${CO_MEMORY.vmCacheBlockBytes} B 块调入 Cache。`, cacheHit ? "TLB 解决地址转换；Cache 解决数据是否在高速层。" : "Cache miss 不等于缺页：目标页此时已经在主存。", coMemoryVirtualVisual(makeState({ active: "cache", completed: ["va", "tlb", "page", "pa"], failed: cacheHit ? [] : ["cache"], tlbText: tlbHit ? "HIT" : "已补入", pageTableText: pageFault ? "调页后 V=1" : tlbHit ? "跳过" : "V=1", cacheText, result: cacheHit ? "Cache 命中" : "转访问主存" }))));
+  if (!cacheHit) {
+    steps.push(demoStep("主存", "主存返回目标块并回填 Cache", "目标数据已在主存中；本步只发生 Cache 块调入，不发生磁盘缺页。", "先完成地址转换，再用 PA 访问 Cache/主存。", coMemoryVirtualVisual(makeState({ active: "memory", completed: ["va", "tlb", "page", "pa", "cache"], failed: [], tlbText: tlbHit ? "HIT" : "已补入", pageTableText: pageFault ? "调页后 V=1" : tlbHit ? "跳过" : "V=1", cacheText: "MISS，已回填", memoryText: `返回块 ${coMemoryHex(cacheBlock, 3)}`, result: "数据返回 CPU" }))));
+  }
+  const finalState = makeState({ active: "", completed: ["va", "tlb", "page", "pa", "cache", "memory"], failed: [], tlbText: tlbHit ? "HIT" : "已补入", pageTableText: pageFault ? "调页后 V=1" : tlbHit ? "跳过" : "V=1", cacheText: cacheHit ? "HIT" : "MISS 后已回填", memoryText: pageFault ? "完成调页与读块" : cacheHit ? "未访问" : "已返回数据", result: "访问完成" });
+  steps.push(demoStep("完成", "串起地址转换与存储层次访问", `${scenarioLabel} 路径完成；VA 偏移 ${coMemoryHex(offset, 2)} 在 PA 中保持不变。`, "TLB miss、Cache miss、Page fault 是三个不同层次的事件。", coMemoryVirtualVisual(finalState)));
+  return { summary: `${scenarioLabel} · PA=${coMemoryHex(physicalAddress, 4)}`, steps };
+}
+
 function hashTableVisual(table, states = {}, labels = {}, metrics = []) {
   const metricHtml = metrics.length ? `<div class="hash-metrics">${metrics.map((item) => `<span><strong>${escapeHtml(item.label)}</strong>${escapeHtml(item.value)}</span>`).join("")}</div>` : "";
   const legend = [
@@ -2922,7 +4923,14 @@ const SORT_PHASE_RULES = {
   heap: [["结构映射", /数组映射/], ["建立大根堆", /比较父节点|满足堆|交换/], ["取出堆顶", /最大值放到/], ["完成", /排序完成/]],
   merge: [["准备", /初始/], ["递归分解", /分解区间/], ["双指针归并", /合并 \[/], ["写回", /写入|复制剩余/], ["区间完成", /已有序/]],
   radix: [["准备", /初始/], ["选择数位", /准备按/], ["分配入桶", /放入桶/], ["稳定收集", /收集桶|处理完成/]],
-  external: [["生成初始段", /内存放不下|全部装入内存|生成归并段/], ["败者树归并", /装入 .*个段头|无需建立败者树/], ["完成", /外部排序完成/]],
+  external: [
+    ["装入工作区", /置换选择：装入/],
+    ["输出与冻结", /置换选择：输出|置换选择：封口/],
+    ["计算段权", /最佳归并树：段长权值/],
+    ["构造最佳树", /最佳归并树：补入|最佳归并树：无需|最佳归并树：选择/],
+    ["执行归并", /败者树执行：读取最佳计划|败者树执行：任务/],
+    ["完成", /置换选择完成|最佳归并树规划完成|外部排序完成/],
+  ],
 };
 
 function getModulePhases(module) {
@@ -2984,7 +4992,7 @@ function renderStep() {
   els.prevBtn.disabled = app.stepIndex === 0;
   els.nextBtn.disabled = app.stepIndex >= app.steps.length - 1;
   const activeModule = getActiveModule();
-  els.stateSummary.textContent = activeModule.lab.summary();
+  els.stateSummary.textContent = current.summary || activeModule.lab.summary();
   renderStepNavigation(activeModule);
   updatePlayerState();
 }
@@ -4425,7 +6433,7 @@ class SortLab {
   constructor() { this.steps = []; this.lastSummary = "排序：等待输入"; }
   summary() { return this.lastSummary; }
   intro() { return demoStep("排序", "输入序列并选择算法", "排序模块按教材分类覆盖插入类、交换类、选择类、归并类、分配类。每一步都标出本趟不变量和考点。", "看排序时要追问：前提、趟数、不变量、稳定性、最好/最坏复杂度。", this.overviewVisual()); }
-  run(values, method) {
+  run(values, method, options = {}) {
     this.steps = [];
     const runners = {
       overview: () => this.overview(values),
@@ -4438,7 +6446,7 @@ class SortLab {
       heap: () => this.heap(values),
       merge: () => this.merge(values),
       radix: () => this.radix(values),
-      external: () => this.external(values),
+      external: () => this.external(values, options.externalMode),
     };
     (runners[method] || runners.insertion)();
     this.lastSummary = `排序：${this.methodLabel(method)}，n=${values.length}`;
@@ -4708,229 +6716,225 @@ class SortLab {
     }
   }
 
-  external(values) {
-    const runSize = EXTERNAL_INITIAL_RUN_SIZE;
-    const mergeWay = EXTERNAL_MERGE_WAY;
-    const initialRunCount = Math.ceil(values.length / runSize);
-    const mergePassCount = Math.ceil(Math.log(Math.max(initialRunCount, 1)) / Math.log(mergeWay));
-    let runSerial = 0;
-    const makeRun = (runValues, originOrder = null) => {
-      runSerial += 1;
-      return { label: `R${runSerial}`, values: [...runValues], order: runSerial, originOrder: originOrder ?? runSerial };
-    };
-    const runs = [];
-    this.steps.push(demoStep(
-      "外部排序",
-      initialRunCount > 1 ? "内存放不下，先生成初始归并段" : "全部装入内存，生成唯一初始段",
-      initialRunCount > 1
-        ? `本例有 ${values.length} 条记录，初始段工作区每次处理 ${runSize} 条，先切成 ${initialRunCount} 个有序段。`
-        : `本例只有 ${values.length} 条记录，一次就能生成长度不超过 ${runSize} 的唯一初始段。`,
-      `外部排序核心：r=${initialRunCount}，k=${mergeWay}，归并趟数约为 ceil(log_${mergeWay} r)=${mergePassCount}。`,
-      externalVisual({
-        segments: [{ label: "原始文件 F", values, pointer: -1 }],
-        activeSegment: 0,
-        stage: `初始段工作区每次处理 ${runSize} 条`,
-        stageMeta: `磁盘文件 → 每组 ${runSize} 条 → 段内排序`,
-      }),
-    ));
-    for (let start = 0; start < values.length; start += runSize) {
-      const chunk = values.slice(start, start + runSize);
-      const sorted = [...chunk].sort((a, b) => a - b);
-      const run = makeRun(sorted);
-      runs.push(run);
-      this.steps.push(demoStep(
-        "外部排序",
-        `生成归并段 ${run.label}`,
-        `读入 ${chunk.join(", ")}，在内存中排成 ${sorted.join(", ")}，再写回磁盘。`,
-        "每个初始归并段内部有序，但不同段之间还没有整体有序。",
-        externalVisual({
-          segments: runs,
-          activeSegment: runs.length - 1,
-          stage: `初始归并段 ${run.label} 已写回磁盘`,
-          stageMeta: `已生成 ${runs.length} / ${initialRunCount} 个初始段`,
-        }),
-      ));
-    }
-    if (initialRunCount === 1) {
-      this.steps.push(demoStep(
-        "外部排序",
-        "只有一个初始段，无需建立败者树",
-        `${runs[0].label} 已经包含全部记录且段内有序，没有其它归并段需要比较，直接作为最终结果。`,
-        "败者树用于两个及以上有序段的多路归并；只有一个段时直接结束。",
-        externalVisual({
-          segments: runs,
-          winnerSegment: 0,
-          stage: "单个初始段直接完成",
-          stageMeta: "不装入四路缓冲区 · 不建立败者树",
-        }),
-      ));
+  external(values, mode = EXTERNAL_MODES.replacement) {
+    const selectedMode = Object.values(EXTERNAL_MODES).includes(mode) ? mode : EXTERNAL_MODES.replacement;
+    const replacement = externalReplacementSelection(values);
+    const plan = externalBuildOptimalMergePlan(replacement.runs);
+
+    if (selectedMode === EXTERNAL_MODES.replacement) {
+      replacement.events.forEach((event) => {
+        this.steps.push(demoStep(
+          "外部排序 · 置换选择",
+          event.title,
+          event.text,
+          event.formula,
+          replacementSelectionVisual(event),
+        ));
+      });
+      return;
     }
 
-    let pass = 1;
-    let currentRuns = runs.map((run) => ({ ...run, values: [...run.values] }));
-    while (currentRuns.length > 1) {
-      const nextRuns = [];
-      for (let start = 0; start < currentRuns.length; start += mergeWay) {
-        const group = currentRuns.slice(start, start + mergeWay);
-        if (group.length === 1) {
-          nextRuns.push(group[0]);
-          this.steps.push(demoStep(
-            "外部排序",
-            `第 ${pass} 趟：单段无需归并`,
-            `本组只有 ${group[0].label}，直接带到下一趟，不必建立败者树。`,
-            "只有两个及以上归并段时才需要比较；单段直接保留。",
-            externalVisual({
-              segments: group,
-              activeSegment: 0,
-              stage: `第 ${pass} 趟 · ${group[0].label} 直接晋级`,
-              stageMeta: "本组只有 1 路，不发生比较和写回",
-            }),
-          ));
-          continue;
-        }
-        const pointers = Array(group.length).fill(0);
-        const output = [];
-        const segmentState = () => group.map((run, index) => ({ ...run, pointer: pointers[index] }));
-        let heads = externalCreateHeads(group, pointers);
+    if (selectedMode === EXTERNAL_MODES.optimal) {
+      plan.events.forEach((event) => {
         this.steps.push(demoStep(
-          "外部排序",
-          `第 ${pass} 趟：装入 ${group.length} 个段头`,
-          `${group.map((run) => run.label).join("、")} 各取一个段头放入叶子；不足 ${mergeWay} 路的位置补 +∞，保证它不会抢走胜者。`,
-          "叶子保存当前段头；内部结点保存败者；LS[0] 单独保存全局胜者。",
+          "外部排序 · 最佳归并树",
+          event.title,
+          event.text,
+          event.formula,
+          optimalMergeVisual(plan, event),
+        ));
+      });
+      return;
+    }
+
+    this.externalLoserTree(replacement, plan);
+  }
+
+  externalLoserTree(replacement, plan) {
+    const planSummary = plan.events[plan.events.length - 1];
+    this.steps.push(demoStep(
+      "外部排序 · 败者树",
+      "败者树执行：读取最佳计划",
+      `置换选择先生成 ${replacement.runs.length} 个初始段；最佳归并树再给出 ${plan.merges.length} 个归并任务。败者树只负责执行每个任务中的段头选择。`,
+      `最佳计划 WPL=${plan.wpl}，归并 I/O=2×WPL=${plan.mergeIo}`,
+      optimalMergeVisual(plan, planSummary),
+    ));
+
+    // 计划按父段生成顺序执行，后续任务可以直接读取前一任务写回的归并段。
+    const runMap = new Map(replacement.runs.map((run) => [run.id, externalCloneRun(run)]));
+    if (!plan.merges.length) {
+      const onlyRun = runMap.get(plan.rootId);
+      this.steps.push(demoStep(
+        "外部排序 · 败者树",
+        "外部排序完成",
+        `置换选择已经生成唯一有序段 ${onlyRun.label}，无需执行多路归并。`,
+        "r=1 → WPL=0 → 不建立败者树",
+        externalVisual({
+          segments: [onlyRun],
+          output: onlyRun.values,
+          winnerSegment: 0,
+          stage: "最终有序文件",
+          stageMeta: `${onlyRun.weight} 条记录 · 无归并 I/O`,
+        }),
+      ));
+      return;
+    }
+
+    plan.merges.forEach((task) => {
+      const group = task.childrenIds.map((id) => runMap.get(id)).filter(Boolean);
+      const virtualCount = EXTERNAL_MERGE_WAY - group.length;
+      const pointers = Array(group.length).fill(0);
+      const outputRecords = [];
+      const segmentState = () => group.map((run, index) => ({ ...run, pointer: pointers[index] }));
+      let heads = externalCreateHeads(group, pointers);
+      const taskLabel = `任务 ${task.index}/${plan.merges.length}`;
+      const childLabels = task.childrenIds.map((id) => {
+        const node = plan.nodes.find((item) => item.id === id);
+        return `${node.label}(${node.weight})`;
+      }).join("、");
+
+      this.steps.push(demoStep(
+        "外部排序 · 败者树",
+        `败者树执行：${taskLabel} 装入段头`,
+        `最佳计划要求先合并 ${childLabels}，输出 ${task.outputId}(${task.weight})。真实归并段各装入一个段头，${virtualCount} 个虚段或空路补 +∞。`,
+        "叶子存当前段头；内部结点存败者；LS[0] 存全局胜者",
+        externalVisual({
+          segments: segmentState(),
+          buffers: externalBuffersFromHeads(heads),
+          output: [],
+          stage: `${taskLabel} · ${task.outputId}`,
+          stageMeta: `实际 ${group.length} 路 · 空路 ${virtualCount} · 目标长度 ${task.weight}`,
+          loserTree: {
+            heads,
+            losers: Array(EXTERNAL_MERGE_WAY).fill(null),
+            winner: null,
+            phase: "load",
+            note: "最佳归并树决定本组成员；败者树从这里开始决定每次输出谁。",
+          },
+        }),
+      ));
+
+      const built = externalBuildLoserTree(heads);
+      built.snapshots.forEach((snapshot, buildIndex) => {
+        const match = snapshot.trace[0];
+        const winner = heads[match.winner];
+        const loser = heads[match.loser];
+        this.steps.push(demoStep(
+          "外部排序 · 败者树",
+          `败者树执行：${taskLabel} 建树比较 ${buildIndex + 1}`,
+          `${externalMatchReason(match, heads)}；${externalHeadSummary(loser)} 留在 LS[${match.node}]。`,
+          `固定 4 路建树比较 k−1=3 次；本次为 ${buildIndex + 1}/3`,
           externalVisual({
             segments: segmentState(),
             buffers: externalBuffersFromHeads(heads),
-            output,
-            stage: `第 ${pass} 趟 · 装入四路段头`,
-            stageMeta: `实际 ${group.length} 路 · 空路用 +∞ 占位`,
+            output: outputRecords.map((record) => record.value),
+            stage: `${taskLabel} · 建立败者树`,
+            stageMeta: `建树比较 ${buildIndex + 1} / ${EXTERNAL_MERGE_WAY - 1}`,
             loserTree: {
               heads,
-              losers: Array(mergeWay).fill(null),
-              winner: null,
-              phase: "load",
-              note: "先把段头放到 4 个叶子；下一步从底向上建立败者树。",
+              ...snapshot,
+              activeStream: null,
+              pathNodes: [],
+              phase: "build",
+              note: `胜者 ${externalHeadLabel(winner)} 继续向根，败者 ${externalHeadLabel(loser)} 留在当前结点。`,
             },
           }),
         ));
-        const built = externalBuildLoserTree(heads);
-        built.snapshots.forEach((snapshot, buildIndex) => {
-          const match = snapshot.trace[0];
-          const winner = heads[match.winner];
-          const loser = heads[match.loser];
-          this.steps.push(demoStep(
-            "外部排序",
-            `建树：${externalHeadLabel(heads[match.left])} 与 ${externalHeadLabel(heads[match.right])} 比较`,
-            `第 ${buildIndex + 1} / ${mergeWay - 1} 次建树比较：${externalMatchReason(match, heads)}；${externalHeadSummary(loser)} 留在 LS[${match.node}]。`,
-            "固定 4 路败者树从叶子向根建树，共比较 k−1=3 次；相等时来源位置更靠前的归并段获胜。",
-            externalVisual({
-              segments: segmentState(),
-              buffers: externalBuffersFromHeads(heads),
-              output,
-              stage: `第 ${pass} 趟 · 建立败者树`,
-              stageMeta: `建树比较 ${buildIndex + 1} / ${mergeWay - 1}`,
-              loserTree: {
-                heads,
-                ...snapshot,
-                activeStream: null,
-                pathNodes: [],
-                phase: "build",
-                note: `胜者 ${externalHeadLabel(winner)} 继续向根，败者 ${externalHeadLabel(loser)} 留在当前结点。`,
-              },
-            }),
-          ));
-        });
-        let tree = { losers: [...built.losers], winner: built.winner };
-        while (!heads[tree.winner].exhausted) {
-          const winnerSlot = tree.winner;
-          const winnerHead = heads[winnerSlot];
-          const value = winnerHead.value;
-          output.push(value);
-          this.steps.push(demoStep(
-            "外部排序",
-            `胜者输出 ${value}`,
-            `直接读取 LS[0]：当前胜者是 ${winnerHead.label} 的 ${value}，把它写入输出缓冲区。这一帧先保留旧段头，便于看清是谁胜出。`,
-            "读出胜者不需要重新扫描 4 个缓冲区；相等关键字由来源位置更靠前的归并段先输出。",
-            externalVisual({
-              segments: segmentState(),
-              buffers: externalBuffersFromHeads(heads, winnerSlot, "winner"),
-              output,
-              winnerSegment: winnerSlot,
-              highlightOutput: output.length - 1,
-              stage: `第 ${pass} 趟 · 读取 LS[0]`,
-              stageMeta: `${winnerHead.label} 胜出 · 输出 ${value}`,
-              loserTree: {
-                heads,
-                losers: tree.losers,
-                winner: tree.winner,
-                activeStream: winnerSlot,
-                pathNodes: externalWinnerPath(winnerSlot),
-                trace: [],
-                phase: "output",
-                note: "先输出 LS[0] 指向的段头；下一帧再从同一归并段补入新段头。",
-              },
-            }),
-          ));
-          pointers[winnerSlot] += 1;
-          heads = externalCreateHeads(group, pointers);
-          const adjusted = externalAdjustLoserTree(tree, heads, winnerSlot);
-          tree = { losers: adjusted.losers, winner: adjusted.winner };
-          const replacement = heads[winnerSlot];
-          this.steps.push(demoStep(
-            "外部排序",
-            "沿胜者路径重赛",
-            `${winnerHead.label} 指针后移，叶子补入 ${externalHeadText(replacement)}；只沿该叶子到根的路径重新比较 ${adjusted.trace.length} 次，不重建整棵树。`,
-            "4 路败者树每次调整只需 log₂4=2 次比较；归并段耗尽后补 +∞。",
-            externalVisual({
-              segments: segmentState(),
-              buffers: externalBuffersFromHeads(heads, winnerSlot),
-              output,
-              activeSegment: winnerSlot,
-              stage: `第 ${pass} 趟 · 补入并重赛`,
-              stageMeta: `${winnerHead.label} 新段头 = ${externalHeadText(replacement)}`,
-              loserTree: {
-                heads,
-                losers: adjusted.losers,
-                winner: adjusted.winner,
-                activeStream: winnerSlot,
-                pathNodes: adjusted.pathNodes,
-                trace: adjusted.trace,
-                phase: "adjust",
-                note: "蓝色路径就是本次重赛范围；未经过的另一棵子树完全不用再比较。",
-              },
-            }),
-          ));
-        }
-        const mergedRun = makeRun(output, Math.min(...group.map((run) => run.originOrder)));
-        nextRuns.push(mergedRun);
+      });
+
+      let tree = { losers: [...built.losers], winner: built.winner };
+      while (!heads[tree.winner].exhausted) {
+        const winnerSlot = tree.winner;
+        const winnerHead = heads[winnerSlot];
+        const winnerRecord = externalCloneRecord(winnerHead.record);
+        outputRecords.push(winnerRecord);
+        const outputValues = outputRecords.map((record) => record.value);
         this.steps.push(demoStep(
-          "外部排序",
-          `第 ${pass} 趟：形成新归并段 ${mergedRun.label}`,
-          `本组归并完成，输出缓冲区写回磁盘，形成更长的有序段：${output.join(", ")}。`,
-          "每完成一趟，归并段数量约缩小为 ceil(r/k)，从而减少后续磁盘 I/O 趟数。",
+          "外部排序 · 败者树",
+          `败者树执行：${taskLabel} 胜者输出 ${winnerRecord.value}`,
+          `读取 LS[0] 得到 ${winnerHead.label} 的 ${winnerRecord.value}，写入 ${task.outputId}。相等关键字按原文件位置 F${winnerRecord.sourceIndex + 1} 保持稳定。`,
+          "读取 LS[0] 的代价为 O(1)",
           externalVisual({
-            segments: [mergedRun],
-            output,
-            winnerSegment: 0,
-            stage: `第 ${pass} 趟 · ${mergedRun.label} 写回磁盘`,
-            stageMeta: `本段共 ${output.length} 条记录`,
+            segments: segmentState(),
+            buffers: externalBuffersFromHeads(heads, winnerSlot, "winner"),
+            output: outputValues,
+            winnerSegment: winnerSlot,
+            highlightOutput: outputValues.length - 1,
+            stage: `${taskLabel} · 读取 LS[0]`,
+            stageMeta: `${winnerHead.label} 胜出 · 输出 ${winnerRecord.value}`,
+            loserTree: {
+              heads,
+              losers: tree.losers,
+              winner: tree.winner,
+              activeStream: winnerSlot,
+              pathNodes: externalWinnerPath(winnerSlot),
+              trace: [],
+              phase: "output",
+              note: "先输出胜者，再从同一归并段补入新段头。",
+            },
+          }),
+        ));
+
+        pointers[winnerSlot] += 1;
+        heads = externalCreateHeads(group, pointers);
+        const adjusted = externalAdjustLoserTree(tree, heads, winnerSlot);
+        tree = { losers: adjusted.losers, winner: adjusted.winner };
+        const replacementHead = heads[winnerSlot];
+        this.steps.push(demoStep(
+          "外部排序 · 败者树",
+          `败者树执行：${taskLabel} 沿路径重赛`,
+          `${winnerHead.label} 指针后移，补入 ${externalHeadText(replacementHead)}；只沿该叶子到根重新比较 ${adjusted.trace.length} 次。`,
+          "4 路败者树每次调整只需 log₂4=2 次比较",
+          externalVisual({
+            segments: segmentState(),
+            buffers: externalBuffersFromHeads(heads, winnerSlot),
+            output: outputRecords.map((record) => record.value),
+            activeSegment: winnerSlot,
+            stage: `${taskLabel} · 补入并重赛`,
+            stageMeta: `${winnerHead.label} 新段头 = ${externalHeadText(replacementHead)}`,
+            loserTree: {
+              heads,
+              losers: adjusted.losers,
+              winner: adjusted.winner,
+              activeStream: winnerSlot,
+              pathNodes: adjusted.pathNodes,
+              trace: adjusted.trace,
+              phase: "adjust",
+              note: "蓝色路径是本次重赛范围，另一侧子树无需重复比较。",
+            },
           }),
         ));
       }
-      currentRuns = nextRuns;
-      pass += 1;
-    }
-    const finalRun = currentRuns[0];
+
+      const mergedRun = externalMakeRun(task.outputId, outputRecords);
+      runMap.set(task.outputId, mergedRun);
+      this.steps.push(demoStep(
+        "外部排序 · 败者树",
+        `败者树执行：${taskLabel} 形成 ${task.outputId}`,
+        `本任务输出 ${mergedRun.weight} 条记录并写回磁盘：${mergedRun.values.join(", ")}。`,
+        `本次父段权值 ${task.weight}；累计 WPL = ${task.cumulativeWpl}`,
+        externalVisual({
+          segments: [mergedRun],
+          output: mergedRun.values,
+          winnerSegment: 0,
+          stage: `${taskLabel} · ${task.outputId} 写回磁盘`,
+          stageMeta: `长度 ${mergedRun.weight} · 累计 WPL ${task.cumulativeWpl}`,
+        }),
+      ));
+    });
+
+    const finalRun = runMap.get(plan.rootId);
     this.steps.push(demoStep(
-      "外部排序",
+      "外部排序 · 败者树",
       "外部排序完成",
-      `最终只剩一个全局有序归并段：${finalRun.values.join(", ")}。`,
-      `本例 r=${runs.length}，k=${mergeWay}，实际需要 ${mergePassCount} 趟归并；败者树把每次选择和调整降为 O(log k)。`,
+      `最终只剩一个全局有序文件：${finalRun.values.join(", ")}。最佳归并树减少磁盘读写，败者树减少每次段头选择的比较次数。`,
+      `r=${replacement.runs.length}，虚段=${plan.dummyCount}，WPL=${plan.wpl}，归并 I/O=${plan.mergeIo}`,
       externalVisual({
         segments: [finalRun],
         output: finalRun.values,
         winnerSegment: 0,
         stage: "最终有序文件",
-        stageMeta: `${values.length} 条记录 · ${mergePassCount} 趟四路归并`,
+        stageMeta: `${finalRun.weight} 条记录 · 最佳计划节省 ${plan.savedIo} 次记录传输`,
       }),
     ));
   }
@@ -5477,6 +7481,8 @@ const labs = {
   coMultiplier: new CoMultiplierLab(),
   coFloat: new CoFloatLab(),
   coFloatAdd: new CoFloatAddLab(),
+  ssd: new SsdLab(),
+  cacheMapping: new CoCacheMappingLab(),
 };
 
 const SORT_EXPERIMENTS = [
@@ -5610,18 +7616,19 @@ const SORT_EXPERIMENTS = [
     id: "sort-external",
     method: "external",
     category: "排序 · 外部排序",
-    title: "外部排序与败者树",
-    short: "四路归并、败者树、路径重赛",
-    intro: "先把记录按每 3 条生成一个初始归并段，再用固定 4 路败者树逐个选择最小段头。",
-    knowledgeText: "败者树让每场比较的胜者继续向上、败者留在内部结点；LS[0] 单独保存全局胜者。输出后只沿胜者路径重赛。",
-    knowledgePoints: ["建树比较 k−1 次，选出胜者后可直接读取 LS[0]。", "每次补入新段头只需 O(log k) 次比较；段耗尽时补 +∞。"],
-    notes: ["金色结点是留存的败者，不表示错误。", "绿色是当前全局胜者，蓝色是本次重赛路径。", "关键字相等时，来源位置更靠前的记录先输出。"],
+    title: "外部排序三阶段",
+    short: "置换选择、最佳归并树、败者树",
+    intro: "三种演示分别讲清：置换选择生成更长的初始归并段，最佳归并树安排四路归并顺序，败者树选择每次输出的最小段头。",
+    knowledgeText: "三种方法分工明确：置换选择减少初始段数量，最佳归并树降低磁盘 I/O，败者树降低多路归并时的段头比较次数。",
+    knowledgePoints: ["补入值小于刚输出值时冻结到下一段；相等时仍留在当前段。", "四路最佳归并树用 0 权虚段补齐树形，WPL 决定归并读写量。", "败者树用 +∞ 表示空路或已耗尽段，调整只沿胜者路径进行。"],
+    notes: ["0 权虚段只用于规划；+∞ 是败者树执行时的空路哨兵。", "金色表示冻结记录或败者，绿色表示当前最小项，蓝色表示正在处理。", "关键字相等时按原文件位置先后输出，保证稳定性。"],
     defaultValues: CONFIG.sortExternalExample,
-    profile: [["初始段长度", "3 条"], ["归并路数", "k = 4"], ["调整比较", "log₂4 = 2"], ["空路", "+∞"]],
+    defaultMode: EXTERNAL_MODES.replacement,
+    profile: [["置换工作区", "M = 3"], ["归并路数", "k = 4"], ["规划指标", "WPL"], ["段头调整", "O(log k)"]],
     cases: [
-      { title: "四路完整建树", desc: "12 条记录，包含相等关键字", values: CONFIG.sortExternalExample },
-      { title: "跨两趟归并", desc: "14 条记录，观察空路 +∞", values: [42, 7, 31, 18, 55, 2, 29, 13, 44, 6, 38, 11, 27, 4] },
-      { title: "相等关键字", desc: "观察来源靠前的记录先胜出", values: [8, 5, 5, 5, 8, 5, 5, 5, 8, 5, 5, 5] },
+      { title: "置换选择：观察冻结", desc: "工作区仅 3 条，却生成两个长归并段", values: CONFIG.sortExternalExample, mode: EXTERNAL_MODES.replacement },
+      { title: "最佳树：补两个虚段", desc: "降序输入生成 5 段，WPL 从 26 降到 19", values: [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], mode: EXTERNAL_MODES.optimal },
+      { title: "败者树：完整四路", desc: "4 个初始段按最佳计划执行路径重赛", values: [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], mode: EXTERNAL_MODES.loser },
     ],
   },
 ];
@@ -5639,7 +7646,7 @@ function createSortModule(config) {
     knowledgePoints: config.knowledgePoints,
     lab: labs.sort,
     controls: () => renderSortModuleControls(config),
-    initialSteps: () => labs.sort.run(config.defaultValues, config.method),
+    initialSteps: () => labs.sort.run(config.defaultValues, config.method, { externalMode: config.defaultMode }),
     notes: config.notes,
     legendItems: [
       { className: "active", label: "当前比较 / 访问" },
@@ -5650,7 +7657,15 @@ function createSortModule(config) {
     cases: config.cases.map((item) => ({
       title: item.title,
       desc: item.desc,
-      run: () => labs.sort.run(item.values, config.method),
+      run: () => {
+        if (config.method === "external") {
+          const input = document.querySelector("#sortArray");
+          const modeSelect = document.querySelector("#externalMode");
+          if (input) input.value = item.values.join(",");
+          if (modeSelect) modeSelect.value = item.mode || config.defaultMode;
+        }
+        return labs.sort.run(item.values, config.method, { externalMode: item.mode || config.defaultMode });
+      },
     })),
   };
 }
@@ -5840,6 +7855,239 @@ function createGraphModule(config) {
       { title: "小型图", desc: config.weighted ? "A-B:2,A-C:4,B-C:1,B-D:5,C-D:3" : "A-B,A-C,B-D,C-D", run: () => labs.graph.run(parseGraphInput(config.weighted ? "A-B:2,A-C:4,B-C:1,B-D:5,C-D:3" : "A-B,A-C,B-D,C-D", config.weighted), config.method, "A") },
     ],
   };
+}
+
+const CO_MEMORY_EXPERIMENTS = [
+  {
+    id: "co-memory-hierarchy",
+    title: "存储层次与性能",
+    short: "命中路径、平均访问时间、存取周期与带宽",
+    intro: "沿 CPU、Cache、主存、外存逐层观察命中与未命中路径，并用概率加权计算平均访问时间。",
+    knowledgeText: "存储层次用少量高速存储器保存近期常用数据，以局部性换取接近上层速度、接近下层容量的效果。",
+    knowledgePoints: ["串行查找未命中时先付出 Cache 时间，再访问主存。", "平均访问时间必须按命中与未命中概率加权。", "带宽用存取周期计算，不能拿存取时间代替。"],
+    notes: ["H 是 Cache 命中率，不是主存命中率。", "并行查找会同时启动下层，本实验与串行公式分开计算。", "Ta 是完成一次访问所需时间，Tm 是允许再次启动访问前的完整周期，通常 Tm≥Ta。", "1 B/ns 等价于十进制 1 GB/s。"],
+    defaults: { hitPercent: 95, cacheNs: 2, memoryNs: 80, memoryCycleNs: 100, transferBytes: 64, mode: "serial" },
+    cases: [
+      { title: "经典串行查找", desc: "H=95%，Ta=80ns，Tm=100ns", input: {} },
+      { title: "并行查找", desc: "同时启动 Cache 与主存", input: { mode: "parallel" } },
+      { title: "低命中率", desc: "H=75%，观察平均时间", input: { hitPercent: 75 } },
+    ],
+  },
+  {
+    id: "co-main-memory",
+    title: "主存芯片读写与寻址",
+    short: "MAR、地址译码、存储单元与 MDR",
+    intro: "播放地址进入 MAR、译码器选中单元、数据经过 MDR 的完整主存读写过程，并计算地址线。",
+    knowledgeText: "MAR 保存地址，MDR 保存交换的数据；按字节与按字寻址的地址空间大小不同。",
+    knowledgePoints: ["地址线根数由可寻址单元数决定。", "按字寻址时字节首地址等于字地址乘每字字节数。", "读写数据都经过 MDR。"],
+    notes: ["容量和字长均限制为便于观察的 2 的幂。", "教学内存内容由地址确定，重放时不会随机变化。", "写操作先经过 MDR，再更新被选中单元。", "ROM 也按地址读出数据，但断电不丢失且正常运行时不由 CPU 随意改写；具体类型只作概念对照。"],
+    defaults: { capacityBytes: 256, wordBytes: 4, addressing: "word", operation: "read", address: 12, writeValue: 90 },
+    cases: [
+      { title: "按字读主存", desc: "256B，32 位字，读地址 12", input: {} },
+      { title: "按字节寻址", desc: "地址 48 直接定位字节", input: { addressing: "byte", address: 48 } },
+      { title: "写入 0x5A", desc: "经 MDR 更新存储单元", input: { operation: "write", writeValue: 90 } },
+    ],
+  },
+  {
+    id: "co-dram-refresh",
+    title: "SRAM、DRAM 与刷新",
+    short: "破坏性读出、再生、行列复用与三种刷新",
+    intro: "观察 DRAM 整行读出后为何必须再生，并在时间轴上比较集中、分散、异步刷新。",
+    knowledgeText: "DRAM 电容会漏电且读出具有破坏性，必须周期刷新；SRAM 触发器不需要刷新。",
+    knowledgePoints: ["DRAM 先送行地址、再送列地址，复用引脚。", "读出后由感应放大器立即再生。", "每行必须在刷新窗口内至少刷新一次。"],
+    notes: ["集中刷新有一段集中死区。", "分散刷新把刷新周期插入每个存取周期。", "异步刷新按均匀间隔逐行刷新，死区最短。"],
+    defaults: { rows: 128, windowMs: 2, rowCycleUs: 0.5, mode: "async" },
+    cases: [
+      { title: "异步刷新", desc: "128 行 / 2ms / 0.5μs", input: {} },
+      { title: "集中刷新", desc: "观察连续刷新死区", input: { mode: "concentrated" } },
+      { title: "分散刷新", desc: "读写与刷新交替", input: { mode: "distributed" } },
+    ],
+  },
+  {
+    id: "co-memory-expansion",
+    title: "主存扩展与片选",
+    short: "位扩展、字扩展、芯片数量与地址连接",
+    intro: "从单片规格出发，依次完成位扩展和字扩展，并在芯片阵列中观察公共地址线与高位片选。",
+    knowledgeText: "先让并联芯片共同凑足字长，再复制字组凑足字数，最后用高位地址选择唯一字组。",
+    knowledgePoints: ["位扩展芯片共用地址和片选，并行提供不同数据位。", "字扩展各组共用低位片内地址，高位只负责组选。", "总片数等于两个扩展倍数之积。"],
+    notes: ["不要把“多少字”和“每字多少位”混在同一个除法中。", "片内地址线连接所有芯片。", "同一字组内所有位片同时有效。"],
+    defaults: { sourceWords: 8192, sourceWidth: 8, targetWords: 32768, targetWidth: 16 },
+    cases: [
+      { title: "位字同时扩展", desc: "8K×8 → 32K×16", input: {} },
+      { title: "只做位扩展", desc: "8K×8 → 8K×32", input: { targetWords: 8192, targetWidth: 32 } },
+      { title: "只做字扩展", desc: "8K×8 → 64K×8", input: { targetWords: 65536, targetWidth: 8 } },
+    ],
+  },
+  {
+    id: "co-memory-interleave",
+    title: "多模块交叉存储",
+    short: "高低位交叉、地址分体、冲突与带宽",
+    intro: "逐地址调度多个存储体，对比高位和低位交叉编址，并观察同体冲突如何打断流水。",
+    knowledgeText: "低位交叉把相邻地址分散到不同存储体，使各体可以重叠工作；连续请求落入同一体时仍会冲突。",
+    knowledgePoints: ["低位交叉 bank=address mod m。", "高位交叉连续一段地址位于同一存储体。", "同一 Bank 必须等上次存取周期结束后才能再次启动。"],
+    notes: ["本实验固定每体 4 字，方便同时观察两种编址。", "总线启动间隔不等于存储体存取周期。", "有效带宽由整个序列的完成时间计算。", "双端口 RAM 只作拓展了解；408 核心是低位交叉的地址分体、流水与冲突。"],
+    defaults: { bankCount: 4, cycleNs: 40, busNs: 10, mode: "low", sequence: [0,1,2,3,4,5,6,7] },
+    cases: [
+      { title: "连续地址流水", desc: "低位交叉访问 0–7", input: {} },
+      { title: "同体冲突", desc: "0,4,8,12 重复落入 Bank 0", input: { sequence: [0,4,8,12,1,5,9,13] } },
+      { title: "高位交叉", desc: "连续地址集中在同一体", input: { mode: "high" } },
+    ],
+  },
+  {
+    id: "co-external-storage",
+    title: "磁盘与 SSD",
+    short: "磁盘容量/访问时间与 SSD FTL/擦除",
+    intro: "磁盘模式拆分寻道、旋转与传输；SSD 模式逐页展示 FTL、旧页失效、垃圾回收和块擦除。",
+    knowledgeText: "机械磁盘的时间主要来自机械定位；SSD 没有寻道和旋转，但必须处理不能原地覆盖、按块擦除的问题。",
+    knowledgePoints: ["磁盘平均旋转等待是一圈时间的一半。", "SSD 写入新页后旧物理页只标记失效。", "垃圾回收搬走有效页后才能整块擦除。"],
+    notes: ["磁盘容量按柱面、盘面、扇区和字节数相乘。", "SSD 教学模型保留一个块作为回收空间。", "同等回收收益时优先擦除次数更少的块。", "RAID 只作拓展对照：RAID 0 偏吞吐，RAID 1 用镜像换可靠性。"],
+    defaults: { mode: "disk", tracks: 16384, surfaces: 4, sectorsPerTrack: 128, sectorBytes: 512, requestedSectors: 8, seekMs: 5, rpm: 7200, transferMBps: 160, writes: [0,1,2,3,0,1,4,5,0,2] },
+    cases: [
+      { title: "磁盘访问时间", desc: "寻道 + 平均旋转 + 传输", input: {} },
+      { title: "SSD 覆盖写", desc: "观察旧页失效与 FTL 更新", input: { mode: "ssd" } },
+      { title: "SSD 热点页", desc: "反复改写 L0 触发回收", input: { mode: "ssd", writes: [0,1,2,3,0,0,4,0,5,0] } },
+    ],
+  },
+  {
+    id: "co-cache-locality",
+    title: "Cache 局部性与性能",
+    short: "按块调入、冷热未命中、命中率与平均时间",
+    intro: "用地址序列观察时间局部性与空间局部性如何产生命中，并逐步累计命中率和平均访问时间。",
+    knowledgeText: "Cache 按块调入而不是只调一个字节，相邻访问可利用空间局部性，重复访问可利用时间局部性。",
+    knowledgePoints: ["地址先除以块长得到主存块号。", "首次访问一个块属于冷未命中。", "平均访问时间由当前累计命中率决定。"],
+    notes: ["本实验用直接映射突出局部性，不混入替换算法。", "命中必须同时满足映射位置和块号。", "块越大并非总越好，过大会减少可容纳块数。"],
+    defaults: { sequence: [0,1,2,3,0,1,4,5], blockBytes: 4, lineCount: 2, cacheNs: 2, memoryNs: 80 },
+    cases: [
+      { title: "时间与空间局部性", desc: "0,1,2,3,0,1,4,5", input: {} },
+      { title: "连续扫描", desc: "观察同块相邻命中", input: { sequence: [0,1,2,3,4,5,6,7] } },
+      { title: "映射冲突", desc: "0,8 交替覆盖同一行", input: { sequence: [0,8,0,8,1,9,1,9] } },
+    ],
+  },
+  {
+    id: "co-cache-mapping",
+    title: "Cache 地址映射",
+    short: "直接/组相联/全相联与地址字段拆分",
+    intro: "动态拆分 Tag、Index、Offset，再定位目标组并并行比较各路标记。",
+    knowledgeText: "块长决定 Offset，组数决定 Index，剩余高位全部是 Tag；映射方式本质上改变组数和每组路数。",
+    knowledgePoints: ["Offset 位数=log₂块长。", "Index 位数=log₂组数。", "全相联只有一组，因此没有 Index。"],
+    notes: ["Cache 行数=Cache 容量/块长。", "组数=行数/相联度。", "命中还需要有效位为 1，本实验默认候选行有效。"],
+    defaults: { addressBits: 16, cacheBytes: 256, blockBytes: 16, ways: "2", address: 0x3a5c },
+    cases: [
+      { title: "2 路组相联", desc: "拆分 16 位地址 0x3A5C", input: {} },
+      { title: "直接映射", desc: "每组只有 1 行", input: { ways: "1" } },
+      { title: "全相联", desc: "没有 Index 字段", input: { ways: "full" } },
+    ],
+  },
+  {
+    id: "co-cache-replacement",
+    title: "Cache 替换算法",
+    short: "FIFO、LRU、LFU 与确定性 RAND",
+    intro: "逐块访问并维护装入时刻、最近使用时刻和频次，在 Cache 满时准确指出替换依据。",
+    knowledgeText: "替换只发生在未命中且目标组没有空行时；不同算法只改变牺牲块的选择规则。",
+    knowledgePoints: ["FIFO 看最早装入，不因命中改变顺序。", "LRU 看最久未使用，命中会更新时间。", "LFU 看频次，平局按最早装入。"],
+    notes: ["RAND 使用固定种子 408，重放结果完全一致。", "命中时不执行替换。", "本实验用帧模拟一个组内的多路 Cache。"],
+    defaults: { sequence: [1,2,3,4,1,2,5,1,2,3,4,5], frameCount: 3, policy: "lru" },
+    cases: [
+      { title: "LRU 经典序列", desc: "3 帧，教材访问序列", input: {} },
+      { title: "FIFO", desc: "只看最早装入", input: { policy: "fifo" } },
+      { title: "LFU", desc: "频次平局按最早装入", input: { policy: "lfu" } },
+      { title: "确定性 RAND", desc: "固定种子 408", input: { policy: "rand" } },
+    ],
+  },
+  {
+    id: "co-cache-write",
+    title: "Cache 写策略",
+    short: "写直达/写回与写分配/非写分配",
+    intro: "组合两类写命中策略与两类写未命中策略，观察写缓冲、脏位和脏块换出。",
+    knowledgeText: "写直达与写回回答命中时写到哪里；写分配与非写分配回答写未命中时是否调块。",
+    knowledgePoints: ["写直达每次写命中都更新主存。", "写回只置脏位，脏块换出时才写主存。", "非写分配在写未命中时绕过 Cache。"],
+    notes: ["读未命中始终需要从主存调块。", "写缓冲用于缓解写直达等待主存。", "脏位只对写回策略有意义。"],
+    defaults: { operations: ["R0","W0","W2","R0","W4","R2","W1","W5"], lineCount: 2, writePolicy: "back", allocatePolicy: "allocate" },
+    cases: [
+      { title: "写回 + 写分配", desc: "观察脏位和脏块换出", input: {} },
+      { title: "写直达 + 写分配", desc: "每次写同步主存", input: { writePolicy: "through" } },
+      { title: "写直达 + 非写分配", desc: "写未命中绕过 Cache", input: { writePolicy: "through", allocatePolicy: "no-allocate" } },
+    ],
+  },
+  {
+    id: "co-virtual-memory",
+    title: "虚拟存储器与 TLB",
+    short: "VA、TLB、页表、PA、Cache 与缺页",
+    intro: "采用固定课堂模型串联地址转换和数据访问，区分 TLB 未命中、Cache 未命中与真正的缺页。",
+    knowledgeText: "虚拟地址先由 TLB/页表转换为物理地址，再用物理地址访问 Cache 和主存；页内偏移在转换前后保持不变。",
+    knowledgePoints: ["TLB 未命中不等于缺页。", "Cache 未命中也不等于缺页。", "页表有效位为 0 才触发操作系统调页。"],
+    notes: ["课堂模型固定为 16 位 VA、256B 页面和 16B Cache 块。", "缺页处理后页表和 TLB 都要更新。", "页面调入后会重新执行引发缺页的访存指令。", "段式和段页式只需掌握基本思想；本实验聚焦统考更常用的页式转换链。"],
+    defaults: { address: 0x1234, scenario: "tlb-hit" },
+    cases: [
+      { title: "TLB 与 Cache 都命中", desc: "VA=0x1234", input: {} },
+      { title: "TLB 命中、Cache 未命中", desc: "只回填 Cache", input: { scenario: "cache-miss", address: 0x12f4 } },
+      { title: "TLB 未命中、页表命中", desc: "补入 TLB 后继续", input: { scenario: "page-hit", address: 0x3456 } },
+      { title: "缺页调入", desc: "页表 V=0，访问外存", input: { scenario: "page-fault", address: 0x5678 } },
+    ],
+  },
+];
+
+function createCoMemoryModule(config) {
+  return {
+    id: config.id,
+    domain: "co",
+    compactWorkbench: false,
+    category: "存储系统",
+    title: config.title,
+    short: config.short,
+    intro: config.intro,
+    knowledgeTitle: `${config.title}的核心观察点`,
+    knowledgeText: config.knowledgeText,
+    knowledgePoints: config.knowledgePoints,
+    lab: labs.coMemory,
+    controls: () => renderCoMemoryControls(config.id),
+    initialSteps: () => [labs.coMemory.intro(config.id)],
+    legendItems: [],
+    notes: config.notes,
+    cases: config.cases.map((item) => ({
+      title: item.title,
+      desc: item.desc,
+      run: () => {
+        const input = { ...config.defaults, ...item.input };
+        coMemorySyncControlValues(config.id, input);
+        return labs.coMemory.run(config.id, input);
+      },
+    })),
+  };
+}
+
+function coMemorySyncControlValues(moduleId, input) {
+  const fieldMaps = {
+    "co-memory-hierarchy": { hitPercent: "memoryHit", cacheNs: "memoryCacheNs", memoryNs: "memoryMainNs", memoryCycleNs: "memoryMainCycleNs", transferBytes: "memoryTransfer", mode: "memoryHierarchyMode" },
+    "co-main-memory": { capacityBytes: "memoryCapacity", wordBytes: "memoryWordBytes", addressing: "memoryAddressing", operation: "memoryOperation", address: "memoryAddress", writeValue: "memoryWriteValue" },
+    "co-dram-refresh": { rows: "memoryRows", windowMs: "memoryWindow", rowCycleUs: "memoryRowCycle", mode: "memoryRefreshMode" },
+    "co-memory-expansion": { sourceWords: "memorySourceWords", sourceWidth: "memorySourceWidth", targetWords: "memoryTargetWords", targetWidth: "memoryTargetWidth" },
+    "co-memory-interleave": { bankCount: "memoryBanks", cycleNs: "memoryBankCycle", busNs: "memoryBusCycle", mode: "memoryInterleaveMode", sequence: "memorySequence" },
+    "co-external-storage": { mode: "memoryStorageMode", tracks: "memoryTracks", surfaces: "memorySurfaces", sectorsPerTrack: "memorySectors", sectorBytes: "memorySectorBytes", requestedSectors: "memoryRequestedSectors", seekMs: "memorySeek", rpm: "memoryRpm", transferMBps: "memoryTransferRate", writes: "memorySsdWrites" },
+    "co-cache-locality": { sequence: "memorySequence", blockBytes: "memoryBlockBytes", lineCount: "memoryLines", cacheNs: "memoryCacheNs", memoryNs: "memoryMainNs" },
+    "co-cache-mapping": { addressBits: "memoryAddressBits", address: "memoryMapAddress", cacheBytes: "memoryCacheBytes", blockBytes: "memoryBlockBytes", ways: "memoryWays" },
+    "co-cache-replacement": { sequence: "memorySequence", frameCount: "memoryFrames", policy: "memoryPolicy" },
+    "co-cache-write": { operations: "memoryOperations", lineCount: "memoryLines", writePolicy: "memoryWritePolicy", allocatePolicy: "memoryAllocate" },
+    "co-virtual-memory": { address: "memoryVirtualAddress", scenario: "memoryVmScenario" },
+  };
+  Object.entries(fieldMaps[moduleId] || {}).forEach(([key, id]) => {
+    const control = document.querySelector(`#${id}`);
+    if (!control || input[key] === undefined) return;
+    let value = Array.isArray(input[key]) ? input[key].join(",") : String(input[key]);
+    if (id === "memoryMapAddress") value = coMemoryHex(input[key], Math.ceil(input.addressBits / 4));
+    if (id === "memoryVirtualAddress") value = coMemoryHex(input[key], CO_MEMORY.vmAddressBits / 4);
+    control.value = value;
+  });
+  const error = document.querySelector("#coMemoryError");
+  if (error) {
+    error.hidden = true;
+    error.textContent = "";
+  }
+  if (moduleId === "co-external-storage") {
+    document.querySelectorAll("[data-memory-storage-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.memoryStoragePanel !== input.mode;
+    });
+  }
 }
 
 const MODULES = [
@@ -6181,6 +8429,62 @@ const MODULES = [
       { title: "最大有限数 + 自身", desc: "观察阶码上溢", run: () => labs.coFloatAdd.run(coFloatFromBits(0x7f7fffff), coFloatFromBits(0x7f7fffff), "add") },
     ],
   },
+  {
+    id: "co-ssd",
+    domain: "co",
+    category: "存储系统",
+    title: "固态硬盘：分步认识 FTL、GC 与磨损均衡",
+    short: "覆盖写、垃圾回收、动态与静态均衡四个独立小节",
+    intro: "先完成一次覆盖写，确认旧页只会失效而不会立即整块擦除；再分别学习垃圾回收、动态磨损均衡与静态磨损均衡。",
+    knowledgeTitle: "四种独立的 SSD 控制器动作",
+    knowledgeText: "主机只提交逻辑页号，FTL 决定物理位置。覆盖写会产生失效页；空闲页紧张才触发垃圾回收；两类磨损均衡解决的是不同的磨损失衡问题。",
+    knowledgePoints: [
+      "Page 是读写单位，Block 是擦除单位；已编程页不能直接覆盖。",
+      "FTL 保存逻辑页到“芯片 / 块 / 页”的最新映射，旧物理页失效后不再被读取。",
+      "产生失效页不等于马上擦块：GC 需要空闲页紧张这一独立触发条件。",
+      "动态均衡分散新写，静态均衡迁出冷数据，目标都是让擦除次数更接近。",
+    ],
+    lab: labs.ssd,
+    controls: renderSsdControls,
+    notes: [
+      "Flash Memory 基于 EEPROM 闪存技术，掉电后仍能保存数据。",
+      "覆盖写结束时只留下失效页；空间仍充足时，控制器不会立刻执行垃圾回收或整块擦除。",
+      "动态磨损均衡只决定新写放到哪里；静态磨损均衡还会主动搬走长期不变的冷数据。",
+      "SSD 不需要机械磁盘的寻道和旋转；但写入及垃圾回收会带来额外迁移，通常比读取更复杂。",
+      "课堂模型用 4 颗 Flash Chip、每颗 2 个 Block、每块 4 个 Page 表达真实层级，不对应具体 SSD 容量。",
+    ],
+    legendItems: [],
+    initialSteps: () => [labs.ssd.intro()],
+    cases: [],
+  },
+  {
+    id: "co-cache-mapping",
+    domain: "co",
+    category: "存储系统",
+    title: "Cache 与主存地址映射",
+    short: "直接映射、2 路组相联、全相联三个固定小节",
+    compactWorkbench: false,
+    intro: "让同一组地址依次经过三种映射方式，观察地址怎样拆分、主存块能放在哪里，以及冲突为何只出现在直接映射中。",
+    knowledgeTitle: "先用索引缩小范围，再比较 Tag",
+    knowledgeText: "地址先由块内偏移确定块内字节；直接映射和组相联再用索引定位候选行或组；最终都必须由 Valid 位与 Tag 一起判断命中。",
+    knowledgePoints: [
+      "主存与 Cache 按相同大小分块；本实验每次未命中都搬入完整 16B，而不是只搬当前字节。",
+      "直接映射只有一个候选行，组相联只比较目标组内各路，全相联比较全部 Cache 行。",
+      "0x0020 和 0x0024 同属主存块 2；两次访问的差别只在块内偏移。",
+    ],
+    lab: labs.cacheMapping,
+    controls: renderCoCacheMappingControls,
+    notes: [
+      "固定模型：16 位字节地址、64KB 主存、64B Cache、16B 数据块，共 4 条 Cache 行。",
+      "直接映射字段为 Tag 10 位 + 行号 2 位 + 偏移 4 位。",
+      "2 路组相联字段为 Tag 11 位 + 组号 1 位 + 偏移 4 位；共 2 组，每组 2 路。",
+      "全相联字段为 Tag 12 位 + 偏移 4 位，不包含行号或组号。",
+      "组相联和全相联只使用空行，不在本实验引入 LRU、FIFO 等替换算法。",
+    ],
+    legendItems: [],
+    initialSteps: () => labs.cacheMapping.run("direct"),
+    cases: [],
+  },
 ];
 
 function renderAvlControls() {
@@ -6402,16 +8706,25 @@ function renderGraphControls(config) {
 
 function renderSortModuleControls(config) {
   const profile = config.profile.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+  const externalModeControl = config.method === "external" ? `
+      <label class="sort-input-label" for="externalMode">演示内容</label>
+      <select id="externalMode" class="wide-input" aria-describedby="externalModeHint">
+        <option value="${EXTERNAL_MODES.replacement}" ${config.defaultMode === EXTERNAL_MODES.replacement ? "selected" : ""}>置换选择：生成初始归并段</option>
+        <option value="${EXTERNAL_MODES.optimal}" ${config.defaultMode === EXTERNAL_MODES.optimal ? "selected" : ""}>最佳归并树：规划归并顺序</option>
+        <option value="${EXTERNAL_MODES.loser}" ${config.defaultMode === EXTERNAL_MODES.loser ? "selected" : ""}>败者树：执行最佳归并计划</option>
+      </select>
+      <small id="externalModeHint" class="sort-input-hint">三种演示共用输入；后两项会先自动生成初始归并段。</small>` : "";
   const inputHint = config.method === "radix"
     ? "请输入 2 至 14 个非负整数，使用逗号分隔。"
     : config.method === "external"
-      ? "建议输入 10 至 14 个整数；不足 4 路的位置会自动补 +∞。"
+      ? "请输入 2 至 14 个整数；置换工作区固定为 3，归并路数固定为 4。"
       : "请输入 2 至 14 个整数，使用逗号分隔。";
   els.controlArea.innerHTML = `
     <section class="block">
       <h3>${escapeHtml(config.title)}</h3>
       <p>${escapeHtml(config.intro)}</p>
       <dl class="sort-profile">${profile}</dl>
+      ${externalModeControl}
       <label class="sort-input-label" for="sortArray">待排序序列</label>
       <input id="sortArray" class="wide-input" value="${escapeHtml(config.defaultValues.join(","))}" aria-describedby="sortInputHint">
       <small id="sortInputHint" class="sort-input-hint">${escapeHtml(inputHint)}</small>
@@ -6422,7 +8735,8 @@ function renderSortModuleControls(config) {
       const values = parseNumberList(document.querySelector("#sortArray").value, 14);
       if (values.length < 2) throw new Error("请至少输入两个整数。 ");
       if (config.method === "radix" && values.some((value) => value < 0)) throw new Error("基数排序实验只支持非负整数。 ");
-      useLabSteps(labs.sort.run(values, config.method));
+      const externalMode = config.method === "external" ? document.querySelector("#externalMode").value : undefined;
+      useLabSteps(labs.sort.run(values, config.method, { externalMode }));
     } catch (error) { showToast(error.message); }
   });
 }
@@ -6676,6 +8990,220 @@ function renderCoFloatAddControls() {
   });
 }
 
+function renderSsdControls() {
+  els.controlArea.innerHTML = `
+    <section class="block co-ssd-controls">
+      <h3>SSD 四个教学小节</h3>
+      <p>四段流程各自从独立快照开始。先看覆盖写：旧页失效后，为什么还不会马上擦整块。</p>
+      <div class="co-ssd-scenario-tabs" role="tablist" aria-label="SSD 教学小节">
+        <button type="button" class="is-active" role="tab" aria-selected="true" data-ssd-scenario="overwrite">覆盖写</button>
+        <button type="button" role="tab" aria-selected="false" data-ssd-scenario="gc">垃圾回收</button>
+        <button type="button" role="tab" aria-selected="false" data-ssd-scenario="dynamic">动态均衡</button>
+        <button type="button" role="tab" aria-selected="false" data-ssd-scenario="static">静态均衡</button>
+      </div>
+      <p id="ssdScenarioHint" class="co-ssd-scenario-hint">覆盖写：新页写入、FTL 切换、旧页失效；空闲页仍充足，不执行 ERASE。</p>
+      <dl class="co-ssd-control-facts"><div><dt>主机写入</dt><dd>L2 · ${CO_SSD.pageBytes / 1024}KB</dd></div><div><dt>NAND 组织</dt><dd>${CO_SSD.chipCount} 颗芯片 / 每颗 ${CO_SSD.blocksPerChip} 块 / 每块 ${CO_SSD.pagesPerBlock} 页</dd></div></dl>
+      <div class="button-row"><button id="ssdRun" class="primary-btn">开始本小节</button></div>
+    </section>`;
+  const descriptions = {
+    overwrite: "覆盖写：新页写入、FTL 切换、旧页失效；空闲页仍充足，不执行 ERASE。",
+    gc: "垃圾回收：先出现空闲页紧张，再迁移有效页并对整个块发送 ERASE。",
+    dynamic: "动态均衡：只为本次新写选择擦除次数较低的可写块。",
+    static: "静态均衡：主动迁走冷数据，释放长期低磨损的块给未来热写。",
+  };
+  let selectedScenario = "overwrite";
+  const selectScenario = (scenario) => {
+    selectedScenario = scenario;
+    document.querySelectorAll("[data-ssd-scenario]").forEach((button) => {
+      const active = button.dataset.ssdScenario === scenario;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", String(active));
+    });
+    document.querySelector("#ssdScenarioHint").textContent = descriptions[scenario];
+  };
+  document.querySelectorAll("[data-ssd-scenario]").forEach((button) => button.addEventListener("click", () => selectScenario(button.dataset.ssdScenario)));
+  document.querySelector("#ssdRun").addEventListener("click", () => useLabSteps(labs.ssd.run(selectedScenario)));
+}
+
+function renderCoCacheMappingControls() {
+  els.controlArea.innerHTML = `
+    <section class="block co-cache-map-controls">
+      <h3>选择一种映射方式</h3>
+      <p>三段都使用同一组地址。点击按钮会从该小节第一步重新开始。</p>
+      <div class="co-cache-map-mode-tabs" role="tablist" aria-label="Cache 主存映射方式">
+        <button type="button" class="is-active" role="tab" aria-selected="true" data-cache-map-mode="direct"><span>01</span><strong>直接映射</strong><small>1 个候选行</small></button>
+        <button type="button" role="tab" aria-selected="false" data-cache-map-mode="set"><span>02</span><strong>2 路组相联</strong><small>组内比较 2 路</small></button>
+        <button type="button" role="tab" aria-selected="false" data-cache-map-mode="full"><span>03</span><strong>全相联</strong><small>比较全部 4 行</small></button>
+      </div>
+      <section class="co-cache-map-fixed-case" aria-label="固定实验参数">
+        <header><span>固定访问序列（先看十进制）</span><strong>${CO_CACHE_MAPPING.addresses.map((address) => `地址 ${address}`).join(" → ")}</strong><small>十六进制：${CO_CACHE_MAPPING.addresses.map((address) => coCacheMappingHex(address)).join(" → ")}</small></header>
+        <dl><div><dt>主存</dt><dd>${CO_CACHE_MAPPING.mainMemoryBytes / 1024}KB</dd></div><div><dt>Cache</dt><dd>${CO_CACHE_MAPPING.cacheBytes}B</dd></div><div><dt>块长</dt><dd>${CO_CACHE_MAPPING.blockBytes}B</dd></div><div><dt>行数</dt><dd>${CO_CACHE_MAPPING.lineCount}</dd></div></dl>
+      </section>
+      <p id="cacheMapModeHint" class="co-cache-map-mode-hint">块号 mod 4 得到唯一 Cache 行；冲突时只能覆盖。</p>
+    </section>`;
+  const descriptions = {
+    direct: "块号 mod 4 得到唯一 Cache 行；冲突时只能覆盖。",
+    set: "块号 mod 2 得到组号；目标组内两路同时比较 Tag。",
+    full: "地址中没有索引字段；全部 4 行同时比较 Tag。",
+  };
+  document.querySelectorAll("[data-cache-map-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.cacheMapMode;
+      document.querySelectorAll("[data-cache-map-mode]").forEach((item) => {
+        const active = item.dataset.cacheMapMode === mode;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", String(active));
+      });
+      document.querySelector("#cacheMapModeHint").textContent = descriptions[mode];
+      useLabSteps(labs.cacheMapping.run(mode));
+    });
+  });
+}
+
+function coMemoryControlShell(title, description, fields, action = "开始逐步演示") {
+  return `<form id="coMemoryForm" class="block co-memory-controls" novalidate>
+    <h3>${escapeHtml(title)}</h3><p>${escapeHtml(description)}</p>${fields}
+    <p id="coMemoryError" class="co-memory-inline-error" role="alert" hidden></p>
+    <div class="button-row"><button class="primary-btn" type="submit">${escapeHtml(action)}</button></div>
+  </form>`;
+}
+
+function coMemoryReadNumber(id) {
+  const raw = document.querySelector(`#${id}`).value.trim();
+  return raw ? Number(raw) : Number.NaN;
+}
+
+function coMemoryReadSequence(id) {
+  return parseNumberList(document.querySelector(`#${id}`).value, CO_MEMORY.maxSequenceItems);
+}
+
+function coMemoryReadOperations(id) {
+  return String(document.querySelector(`#${id}`).value || "").split(/[\s,，、;；]+/).filter(Boolean).map((operation) => operation.toUpperCase());
+}
+
+function coMemoryBindControls(moduleId, reader) {
+  const form = document.querySelector("#coMemoryForm");
+  const error = document.querySelector("#coMemoryError");
+  form.addEventListener("input", () => {
+    error.hidden = true;
+    error.textContent = "";
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    try {
+      const steps = labs.coMemory.run(moduleId, reader());
+      error.hidden = true;
+      error.textContent = "";
+      useLabSteps(steps);
+    } catch (reason) {
+      // 校验失败只更新控件区，不触碰播放器中的既有快照。
+      error.textContent = reason.message;
+      error.hidden = false;
+    }
+  });
+}
+
+function renderCoMemoryControls(moduleId) {
+  const config = CO_MEMORY_EXPERIMENTS.find((item) => item.id === moduleId);
+  const defaults = config?.defaults || {};
+  let fields = "";
+  let reader = () => ({});
+  if (moduleId === "co-memory-hierarchy") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>命中率 H（%）</span><input id="memoryHit" type="number" min="0" max="100" step="0.1" value="${defaults.hitPercent}"></label>
+      <label><span>Cache 时间（ns）</span><input id="memoryCacheNs" type="number" min="0.1" step="0.1" value="${defaults.cacheNs}"></label>
+      <label><span>主存存取时间 Ta（ns）</span><input id="memoryMainNs" type="number" min="0.1" step="0.1" value="${defaults.memoryNs}"></label>
+      <label><span>主存存取周期 Tm（ns）</span><input id="memoryMainCycleNs" type="number" min="0.1" step="0.1" value="${defaults.memoryCycleNs}"></label>
+      <label><span>传送块（B）</span><select id="memoryTransfer"><option>16</option><option>32</option><option selected>64</option><option>128</option></select></label>
+      <label><span>查找方式</span><select id="memoryHierarchyMode"><option value="serial">串行查找</option><option value="parallel">并行查找</option></select></label>
+    </div>`;
+    reader = () => ({ hitPercent: coMemoryReadNumber("memoryHit"), cacheNs: coMemoryReadNumber("memoryCacheNs"), memoryNs: coMemoryReadNumber("memoryMainNs"), memoryCycleNs: coMemoryReadNumber("memoryMainCycleNs"), transferBytes: coMemoryReadNumber("memoryTransfer"), mode: document.querySelector("#memoryHierarchyMode").value });
+  } else if (moduleId === "co-main-memory") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>主存容量</span><select id="memoryCapacity"><option>16</option><option>32</option><option>64</option><option>128</option><option selected>256</option><option>512</option><option>1024</option><option>2048</option><option>4096</option></select></label>
+      <label><span>每字字节数</span><select id="memoryWordBytes"><option>1</option><option>2</option><option selected>4</option></select></label>
+      <label><span>寻址方式</span><select id="memoryAddressing"><option value="word">按字寻址</option><option value="byte">按字节寻址</option></select></label>
+      <label><span>操作</span><select id="memoryOperation"><option value="read">读主存</option><option value="write">写主存</option></select></label>
+      <label><span>地址</span><input id="memoryAddress" type="number" min="0" step="1" value="${defaults.address}"></label>
+      <label><span>写入数据</span><input id="memoryWriteValue" type="number" min="0" step="1" value="${defaults.writeValue}"></label>
+    </div>`;
+    reader = () => ({ capacityBytes: coMemoryReadNumber("memoryCapacity"), wordBytes: coMemoryReadNumber("memoryWordBytes"), addressing: document.querySelector("#memoryAddressing").value, operation: document.querySelector("#memoryOperation").value, address: coMemoryReadNumber("memoryAddress"), writeValue: coMemoryReadNumber("memoryWriteValue") });
+  } else if (moduleId === "co-dram-refresh") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>DRAM 行数</span><select id="memoryRows"><option>64</option><option selected>128</option><option>256</option><option>512</option></select></label>
+      <label><span>刷新窗口（ms）</span><input id="memoryWindow" type="number" min="0.1" step="0.1" value="${defaults.windowMs}"></label>
+      <label><span>单行刷新（μs）</span><input id="memoryRowCycle" type="number" min="0.01" step="0.01" value="${defaults.rowCycleUs}"></label>
+      <label><span>刷新方式</span><select id="memoryRefreshMode"><option value="async">异步刷新</option><option value="concentrated">集中刷新</option><option value="distributed">分散刷新</option></select></label>
+    </div>`;
+    reader = () => ({ rows: coMemoryReadNumber("memoryRows"), windowMs: coMemoryReadNumber("memoryWindow"), rowCycleUs: coMemoryReadNumber("memoryRowCycle"), mode: document.querySelector("#memoryRefreshMode").value });
+  } else if (moduleId === "co-memory-expansion") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>单片字数</span><select id="memorySourceWords"><option value="4096">4K</option><option value="8192" selected>8K</option><option value="16384">16K</option></select></label>
+      <label><span>单片位数</span><select id="memorySourceWidth"><option>4</option><option selected>8</option><option>16</option></select></label>
+      <label><span>目标字数</span><select id="memoryTargetWords"><option value="8192">8K</option><option value="32768" selected>32K</option><option value="65536">64K</option></select></label>
+      <label><span>目标位数</span><select id="memoryTargetWidth"><option>8</option><option selected>16</option><option>32</option><option>64</option></select></label>
+    </div>`;
+    reader = () => ({ sourceWords: coMemoryReadNumber("memorySourceWords"), sourceWidth: coMemoryReadNumber("memorySourceWidth"), targetWords: coMemoryReadNumber("memoryTargetWords"), targetWidth: coMemoryReadNumber("memoryTargetWidth") });
+  } else if (moduleId === "co-memory-interleave") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>存储体数量</span><select id="memoryBanks"><option>2</option><option selected>4</option><option>8</option></select></label>
+      <label><span>存取周期（ns）</span><input id="memoryBankCycle" type="number" min="1" step="1" value="${defaults.cycleNs}"></label>
+      <label><span>启动间隔（ns）</span><input id="memoryBusCycle" type="number" min="1" step="1" value="${defaults.busNs}"></label>
+      <label><span>编址方式</span><select id="memoryInterleaveMode"><option value="low">低位交叉</option><option value="high">高位交叉</option></select></label>
+    </div><label class="sort-input-label" for="memorySequence"><span>地址序列</span><input id="memorySequence" class="wide-input" value="${defaults.sequence.join(",")}"></label>`;
+    reader = () => ({ bankCount: coMemoryReadNumber("memoryBanks"), cycleNs: coMemoryReadNumber("memoryBankCycle"), busNs: coMemoryReadNumber("memoryBusCycle"), mode: document.querySelector("#memoryInterleaveMode").value, sequence: coMemoryReadSequence("memorySequence") });
+  } else if (moduleId === "co-external-storage") {
+    fields = `<label><span>介质模式</span><select id="memoryStorageMode"><option value="disk">机械磁盘</option><option value="ssd">SSD / FTL</option></select></label>
+      <div class="co-memory-control-grid" data-memory-storage-panel="disk">
+        <label><span>柱面数</span><input id="memoryTracks" type="number" value="${defaults.tracks}"></label><label><span>盘面数</span><input id="memorySurfaces" type="number" value="${defaults.surfaces}"></label>
+        <label><span>每道扇区</span><input id="memorySectors" type="number" value="${defaults.sectorsPerTrack}"></label><label><span>扇区字节</span><select id="memorySectorBytes"><option>256</option><option selected>512</option><option>1024</option></select></label>
+        <label><span>连续传输扇区</span><input id="memoryRequestedSectors" type="number" value="${defaults.requestedSectors}"></label><label><span>平均寻道（ms）</span><input id="memorySeek" type="number" step="0.1" value="${defaults.seekMs}"></label>
+        <label><span>转速 RPM</span><input id="memoryRpm" type="number" value="${defaults.rpm}"></label><label><span>传输率 MB/s</span><input id="memoryTransferRate" type="number" value="${defaults.transferMBps}"></label>
+      </div>
+      <div data-memory-storage-panel="ssd" hidden><label class="sort-input-label" for="memorySsdWrites"><span>逻辑页写入序列（L0～L5）</span><input id="memorySsdWrites" class="wide-input" value="${defaults.writes.join(",")}"></label><small class="sort-input-hint">固定 3 个物理块、每块 4 页，其中一块用于垃圾回收。</small></div>`;
+    reader = () => ({ mode: document.querySelector("#memoryStorageMode").value, tracks: coMemoryReadNumber("memoryTracks"), surfaces: coMemoryReadNumber("memorySurfaces"), sectorsPerTrack: coMemoryReadNumber("memorySectors"), sectorBytes: coMemoryReadNumber("memorySectorBytes"), requestedSectors: coMemoryReadNumber("memoryRequestedSectors"), seekMs: coMemoryReadNumber("memorySeek"), rpm: coMemoryReadNumber("memoryRpm"), transferMBps: coMemoryReadNumber("memoryTransferRate"), writes: coMemoryReadSequence("memorySsdWrites") });
+  } else if (moduleId === "co-cache-locality") {
+    fields = `<label class="sort-input-label"><span>地址序列</span><input id="memorySequence" class="wide-input" value="${defaults.sequence.join(",")}"></label><div class="co-memory-control-grid">
+      <label><span>块长（B）</span><select id="memoryBlockBytes"><option>1</option><option>2</option><option selected>4</option><option>8</option></select></label><label><span>Cache 行数</span><select id="memoryLines"><option selected>2</option><option>4</option><option>8</option></select></label>
+      <label><span>Cache 时间（ns）</span><input id="memoryCacheNs" type="number" value="${defaults.cacheNs}"></label><label><span>主存时间（ns）</span><input id="memoryMainNs" type="number" value="${defaults.memoryNs}"></label>
+    </div>`;
+    reader = () => ({ sequence: coMemoryReadSequence("memorySequence"), blockBytes: coMemoryReadNumber("memoryBlockBytes"), lineCount: coMemoryReadNumber("memoryLines"), cacheNs: coMemoryReadNumber("memoryCacheNs"), memoryNs: coMemoryReadNumber("memoryMainNs") });
+  } else if (moduleId === "co-cache-mapping") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>地址位数</span><input id="memoryAddressBits" type="number" min="8" max="32" value="${defaults.addressBits}"></label><label><span>地址（十进制或 0x）</span><input id="memoryMapAddress" value="0x3A5C"></label>
+      <label><span>Cache 容量（B）</span><select id="memoryCacheBytes"><option>64</option><option selected>256</option><option>1024</option></select></label><label><span>块长（B）</span><select id="memoryBlockBytes"><option>4</option><option selected>16</option><option>64</option></select></label>
+      <label><span>相联度</span><select id="memoryWays"><option value="1">直接映射</option><option value="2" selected>2 路</option><option value="4">4 路</option><option value="full">全相联</option></select></label>
+    </div>`;
+    reader = () => ({ addressBits: coMemoryReadNumber("memoryAddressBits"), address: coMemoryReadNumber("memoryMapAddress"), cacheBytes: coMemoryReadNumber("memoryCacheBytes"), blockBytes: coMemoryReadNumber("memoryBlockBytes"), ways: document.querySelector("#memoryWays").value });
+  } else if (moduleId === "co-cache-replacement") {
+    fields = `<label class="sort-input-label"><span>块访问序列</span><input id="memorySequence" class="wide-input" value="${defaults.sequence.join(",")}"></label><div class="co-memory-control-grid">
+      <label><span>Cache 帧数</span><input id="memoryFrames" type="number" min="2" max="6" value="${defaults.frameCount}"></label><label><span>替换算法</span><select id="memoryPolicy"><option value="fifo">FIFO</option><option value="lru" selected>LRU</option><option value="lfu">LFU</option><option value="rand">RAND（种子 408）</option></select></label>
+    </div>`;
+    reader = () => ({ sequence: coMemoryReadSequence("memorySequence"), frameCount: coMemoryReadNumber("memoryFrames"), policy: document.querySelector("#memoryPolicy").value });
+  } else if (moduleId === "co-cache-write") {
+    fields = `<label class="sort-input-label"><span>读写序列</span><input id="memoryOperations" class="wide-input" value="${defaults.operations.join(",")}"></label><small class="sort-input-hint">R 表示读，W 表示写，例如 R0,W0,W2。</small><div class="co-memory-control-grid">
+      <label><span>Cache 行数</span><select id="memoryLines"><option selected>2</option><option>4</option><option>8</option></select></label><label><span>写命中策略</span><select id="memoryWritePolicy"><option value="back">写回</option><option value="through">写直达</option></select></label>
+      <label><span>写未命中策略</span><select id="memoryAllocate"><option value="allocate">写分配</option><option value="no-allocate">非写分配</option></select></label>
+    </div>`;
+    reader = () => ({ operations: coMemoryReadOperations("memoryOperations"), lineCount: coMemoryReadNumber("memoryLines"), writePolicy: document.querySelector("#memoryWritePolicy").value, allocatePolicy: document.querySelector("#memoryAllocate").value });
+  } else if (moduleId === "co-virtual-memory") {
+    fields = `<div class="co-memory-control-grid">
+      <label><span>虚拟地址（十进制或 0x）</span><input id="memoryVirtualAddress" value="0x1234"></label>
+      <label><span>课堂路径</span><select id="memoryVmScenario"><option value="tlb-hit">TLB 命中 + Cache 命中</option><option value="cache-miss">TLB 命中 + Cache 未命中</option><option value="page-hit">TLB 未命中 + 页表命中</option><option value="page-fault">缺页调入</option></select></label>
+    </div><small class="sort-input-hint">固定 16 位虚拟地址、256B 页面、16B Cache 块。</small>`;
+    reader = () => ({ address: coMemoryReadNumber("memoryVirtualAddress"), scenario: document.querySelector("#memoryVmScenario").value });
+  }
+  els.controlArea.innerHTML = coMemoryControlShell(config.title, config.short, fields);
+  els.controlArea.scrollTop = 0;
+  coMemoryBindControls(moduleId, reader);
+  if (moduleId === "co-external-storage") {
+    const mode = document.querySelector("#memoryStorageMode");
+    const syncPanels = () => document.querySelectorAll("[data-memory-storage-panel]").forEach((panel) => { panel.hidden = panel.dataset.memoryStoragePanel !== mode.value; });
+    mode.addEventListener("change", syncPanels);
+    syncPanels();
+  }
+}
+
 function runSingleNumber(selector, action) {
   try {
     const value = Number(document.querySelector(selector).value);
@@ -6718,6 +9246,10 @@ function selectModule(moduleId) {
   document.body.classList.toggle("co-float-add-mode", module.id === "co-float-add");
   document.body.classList.toggle("co-basic-arithmetic-mode", module.id === "co-complement");
   document.body.classList.toggle("co-arithmetic-mode", module.id === "co-adder" || module.id === "co-multiplier");
+  document.body.classList.toggle("co-ssd-mode", module.id === "co-ssd");
+  document.body.classList.toggle("co-cache-mapping-mode", module.id === "co-cache-mapping");
+  document.body.classList.toggle("sort-external-mode", module.id === "sort-external");
+  document.body.classList.toggle("co-memory-mode", false);
   const compactWorkbench = module.id.startsWith("sort-") || module.compactWorkbench;
   document.body.classList.toggle("sort-mode", compactWorkbench);
   els.playBtn.hidden = Boolean(module.manualOnly);
@@ -6773,9 +9305,12 @@ document.addEventListener("keydown", (event) => {
 
 // 允许章节树入口通过 ?module= 直达指定实验。
 const MODULE_ALIASES = { sorting: "sort-quick" };
+
 const requestedModuleId = new URLSearchParams(window.location.search).get("module");
 const resolvedModuleId = MODULE_ALIASES[requestedModuleId] || requestedModuleId;
-if (MODULES.some((module) => module.id === resolvedModuleId)) {
+const hasModule = resolvedModuleId && MODULES.some((module) => module.id === resolvedModuleId);
+
+if (hasModule) {
   app.moduleId = resolvedModuleId;
 }
 
