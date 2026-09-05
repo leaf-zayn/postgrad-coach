@@ -4942,16 +4942,38 @@ function getModulePhases(module) {
 }
 
 function renderStepNavigation(module) {
+  if (module.id === "co-function-call") {
+    const restoreFocus = document.activeElement?.classList.contains("co-call-progress");
+    els.stepDots.classList.remove("is-phase-nav");
+    els.stepDots.innerHTML = `<label class="co-call-progress-wrap"><span>教学步骤</span><input class="co-call-progress" type="range" min="0" max="${app.steps.length - 1}" value="${app.stepIndex}" aria-label="函数调用演示步骤" aria-valuetext="${escapeHtml(app.steps[app.stepIndex].title)}"><output>${app.stepIndex + 1} / ${app.steps.length}</output></label>`;
+    const progress = els.stepDots.querySelector(".co-call-progress");
+    progress.addEventListener("input", () => {
+      const target = Number(progress.value);
+      progress.setAttribute("aria-valuetext", app.steps[target].title);
+      els.stepDots.querySelector("output").textContent = `${target + 1} / ${app.steps.length}`;
+    });
+    progress.addEventListener("change", () => {
+      stopPlayback();
+      app.stepIndex = Number(progress.value);
+      renderStep();
+    });
+    if (restoreFocus) progress.focus({ preventScroll: true });
+    return;
+  }
   const phases = getModulePhases(module);
   if (!phases.length) {
     els.stepDots.classList.remove("is-phase-nav");
-    els.stepDots.innerHTML = app.steps.map((step, index) => `<button class="step-dot ${index === app.stepIndex ? "active" : index < app.stepIndex ? "past" : ""}" data-step="${index}" aria-label="第 ${index + 1} 步：${escapeHtml(step.title)}" title="${escapeHtml(step.title)}">${index + 1}</button>`).join("");
+    els.stepDots.innerHTML = app.steps.map((step, index) => `<button class="step-dot ${index === app.stepIndex ? "active" : index < app.stepIndex ? "past" : ""}" data-step="${index}" aria-label="第 ${index + 1} 步：${escapeHtml(step.title)}" aria-current="${index === app.stepIndex ? "step" : "false"}" title="${escapeHtml(step.title)}">${index + 1}</button>`).join("");
   } else {
     const activePhaseIndex = Math.max(0, phases.findLastIndex((phase) => phase.stepIndex <= app.stepIndex));
     const phaseNavLabel = module.id === "co-build-pipeline"
       ? "源程序转换阶段"
       : module.id === "co-performance"
         ? "性能指标讲解阶段"
+        : module.id === "co-cpu-cycle"
+          ? "指令周期阶段"
+          : module.id === "co-controller"
+            ? "控制器工作阶段"
         : "算法阶段";
     els.stepDots.classList.add("is-phase-nav");
     els.stepDots.innerHTML = `
@@ -4979,8 +5001,26 @@ function renderStepNavigation(module) {
 
 function renderStep() {
   const current = app.steps[app.stepIndex];
+  const previousCallFrame = els.visualStage.querySelector(".co-call-lesson")?.dataset.callFrame;
+  const keepCpuTimelineOpen = document.body.classList.contains("co-cpu-cycle-mode")
+    && Boolean(els.visualStage.querySelector(".co-cpu-timeline")?.open);
   els.stageTitle.textContent = current.title;
   els.visualStage.innerHTML = current.visual;
+  if (app.moduleId === "co-function-call") {
+    coFunctionLayoutMotion(els.visualStage, labs.coFunctionCall.frames[app.stepIndex], previousCallFrame !== undefined && Number(previousCallFrame) + 1 === app.stepIndex);
+    els.visualStage.querySelectorAll("[data-call-step]").forEach((button) => {
+      button.addEventListener("click", () => {
+        stopPlayback();
+        app.stepIndex = Number(button.dataset.callStep);
+        renderStep();
+        els.visualStage.querySelector(`[data-call-step="${button.dataset.callStep}"]`)?.focus({ preventScroll: true });
+      });
+    });
+  }
+  if (keepCpuTimelineOpen) {
+    const timeline = els.visualStage.querySelector(".co-cpu-timeline");
+    if (timeline) timeline.open = true;
+  }
   focusCurrentHashSlot();
   els.stepTag.textContent = current.tag;
   els.stepTitle.textContent = current.title;
@@ -5006,6 +5046,7 @@ function focusCurrentHashSlot() {
 function nextStep() {
   if (app.stepIndex < app.steps.length - 1) {
     app.stepIndex += 1;
+    if (app.stepIndex >= app.steps.length - 1 && app.timer) stopPlayback(false);
     renderStep();
     focusBuildStageOnMobile();
     return true;
@@ -5037,7 +5078,8 @@ function startPlayback() {
     app.stepIndex = 0;
     renderStep();
   }
-  app.timer = window.setInterval(() => nextStep(), CONFIG.speedDelay[els.speed.value] || CONFIG.speedDelay[3]);
+  const baseDelay = CONFIG.speedDelay[els.speed.value] || CONFIG.speedDelay[3];
+  app.timer = window.setInterval(() => nextStep(), baseDelay * (getActiveModule().playbackDelayScale || 1));
   updatePlayerState();
 }
 
@@ -7461,6 +7503,2264 @@ class GraphLab {
   }
 }
 
+const CO_CPU_CYCLE = Object.freeze({
+  instructionAddress: 20,
+  nextInstructionAddress: 21,
+  operandAddress: 100,
+  operandValue: 7,
+  registerValue: 5,
+  resultValue: 12,
+  interruptVector: 80,
+  instruction: "ADD (R0), R1",
+});
+
+const CO_CPU_CYCLE_PHASES = Object.freeze([
+  { id: "fetch", label: "取指周期", beats: "T0-T2", note: "取指并译码" },
+  { id: "operand", label: "间址 / 取数", beats: "T3-T5", note: "按 R0 找到操作数" },
+  { id: "execute", label: "执行周期", beats: "T6-T7", note: "相加并写回" },
+  { id: "interrupt", label: "中断周期", beats: "T8-T10", note: "保存断点并转入服务程序" },
+]);
+
+const CO_CPU_PART_LABELS = Object.freeze({
+  pc: "PC",
+  mar: "MAR",
+  mdr: "MDR",
+  ir: "IR",
+  r0: "R0",
+  r1: "R1",
+  y: "Y",
+  alu: "ALU",
+  z: "Z",
+  epc: "EPC",
+  cu: "控制器",
+  vector: "中断向量",
+  memory: "主存",
+});
+
+// 每个节拍只记录本拍完成后的寄存器变化，run() 再依次生成可回退的完整快照。
+const CO_CPU_CYCLE_BEATS = Object.freeze([
+  {
+    beat: "T0",
+    phaseIndex: 0,
+    title: "T0：PC 把指令地址送入 MAR",
+    plain: "PC 中的 20 是下一条指令地址。它经单总线送入 MAR，主存因此知道要读 20 号单元。",
+    micro: "(PC) -> MAR",
+    invariant: "本拍只有 PCout 一个内部总线输出；MARin 负责接收。",
+    controls: ["PCout", "MARin"],
+    source: "pc",
+    targets: ["mar"],
+    activeParts: ["pc", "mar"],
+    activeRoute: "bus",
+    busValue: "20",
+    changes: { mar: "20" },
+  },
+  {
+    beat: "T1",
+    phaseIndex: 0,
+    title: "T1：主存读出指令，同时 PC 加 1",
+    plain: "MAR=20，主存把 20 号单元中的指令送入 MDR；与此同时，专用的 PC+1 通路把 PC 改为 21。",
+    micro: "M[MAR] -> MDR；PC+1 -> PC",
+    invariant: "主存到 MDR 走外部数据通路；PC+1 不占用内部单总线，两件事可以同拍完成。",
+    controls: ["MemR", "MARout", "MDRinE", "PCin"],
+    source: "memory",
+    targets: ["mdr", "pc"],
+    activeParts: ["memory", "mar", "mdr", "pc"],
+    activeRoute: "memory",
+    busValue: null,
+    memoryAddress: 20,
+    changes: { mdr: CO_CPU_CYCLE.instruction, pc: "21" },
+  },
+  {
+    beat: "T2",
+    phaseIndex: 0,
+    title: "T2：MDR 把指令送入 IR 并完成译码",
+    plain: "MDR 经单总线把完整指令交给 IR。控制器读出 ADD 和寄存器字段，确定下一周期要按 R0 中的地址取数。",
+    micro: "(MDR) -> IR；OP(IR) -> CU",
+    invariant: "译码发生在取指周期末尾，不单独算第五个指令周期。",
+    controls: ["MDRout", "IRin", "Decode"],
+    source: "mdr",
+    targets: ["ir", "cu"],
+    activeParts: ["mdr", "ir", "cu"],
+    activeRoute: "bus",
+    busValue: CO_CPU_CYCLE.instruction,
+    changes: { ir: CO_CPU_CYCLE.instruction },
+  },
+  {
+    beat: "T3",
+    phaseIndex: 1,
+    title: "T3：R0 把操作数地址送入 MAR",
+    plain: "R0 里装的不是加数 100，而是加数所在的主存地址 100。CPU 先把这个地址送入 MAR。",
+    micro: "(R0) -> MAR",
+    invariant: "括号表示取内容：(R0)=100；再访问 M[100] 才得到真正的操作数。",
+    controls: ["R0out", "MARin"],
+    source: "r0",
+    targets: ["mar"],
+    activeParts: ["r0", "mar"],
+    activeRoute: "bus",
+    busValue: "100",
+    changes: { mar: "100" },
+  },
+  {
+    beat: "T4",
+    phaseIndex: 1,
+    title: "T4：主存从 100 号单元读出加数 7",
+    plain: "MAR=100，主存读出 M[100]=7，并把 7 放进 MDR。此时才真正拿到第一个加数。",
+    micro: "M[MAR] -> MDR",
+    invariant: "MemR 表示读主存；MDRinE 表示 MDR 从 CPU 外部的数据通路接收。",
+    controls: ["MemR", "MARout", "MDRinE"],
+    source: "memory",
+    targets: ["mdr"],
+    activeParts: ["memory", "mar", "mdr"],
+    activeRoute: "memory",
+    busValue: null,
+    memoryAddress: 100,
+    changes: { mdr: "7" },
+  },
+  {
+    beat: "T5",
+    phaseIndex: 1,
+    title: "T5：MDR 把加数 7 暂存到 Y",
+    plain: "单总线一次只能送一个数。先把主存操作数 7 放进 Y，下一拍才能让 R1 的 5 上总线。",
+    micro: "(MDR) -> Y",
+    invariant: "Y 是 ALU 的一个暂存输入，解决单总线不能同时送两个操作数的问题。",
+    controls: ["MDRout", "Yin"],
+    source: "mdr",
+    targets: ["y"],
+    activeParts: ["mdr", "y"],
+    activeRoute: "bus",
+    busValue: "7",
+    changes: { y: "7" },
+  },
+  {
+    beat: "T6",
+    phaseIndex: 2,
+    title: "T6：ALU 计算 7 + 5，并把 12 放入 Z",
+    plain: "Y 已保存 7；R1 把 5 送上总线，ALU 同时读取 Y 和总线，完成加法后把结果 12 锁存到 Z。",
+    micro: "(Y) + (R1) -> Z",
+    invariant: "本拍只有 R1out 驱动总线；Y 通过 ALU 专用输入参与运算。",
+    controls: ["R1out", "ALUin", "ADD", "Zin"],
+    source: "r1",
+    targets: ["alu", "z"],
+    activeParts: ["r1", "y", "alu", "z"],
+    activeRoute: "alu",
+    busValue: "5",
+    changes: { z: "12" },
+  },
+  {
+    beat: "T7",
+    phaseIndex: 2,
+    title: "T7：Z 把结果 12 写回 R0",
+    plain: "Z 经单总线把运算结果送回 R0。至此 ADD 指令执行完成，R0 从地址 100 变成结果 12。",
+    micro: "(Z) -> R0",
+    invariant: "结果先锁存在 Z，再在下一拍写回，是单总线数据通路的典型节拍安排。",
+    controls: ["Zout", "R0in"],
+    source: "z",
+    targets: ["r0"],
+    activeParts: ["z", "r0"],
+    activeRoute: "bus",
+    busValue: "12",
+    changes: { r0: "12" },
+  },
+  {
+    beat: "T8",
+    phaseIndex: 3,
+    title: "T8：指令结束后检查到中断请求",
+    plain: "CPU 在完整指令的边界检查 INTR。本例固定有中断请求，因此不马上取地址 21 的下一条指令。",
+    micro: "INTR = 1，进入中断周期",
+    invariant: "中断响应发生在一条指令执行完之后，不会把当前 ADD 指令截断在中间。",
+    controls: ["INTR", "INTA"],
+    source: "cu",
+    targets: ["cu"],
+    activeParts: ["cu"],
+    activeRoute: "interrupt",
+    busValue: null,
+    changes: {},
+  },
+  {
+    beat: "T9",
+    phaseIndex: 3,
+    title: "T9：把断点 PC=21 保存到 EPC",
+    plain: "PC 中的 21 是被中断程序下一条应执行的地址。CPU 先把它保存到 EPC，便于服务结束后返回。",
+    micro: "(PC) -> EPC",
+    invariant: "保存的是断点 21，而不是刚执行完的指令地址 20。",
+    controls: ["PCout", "EPCin"],
+    source: "pc",
+    targets: ["epc"],
+    activeParts: ["pc", "epc"],
+    activeRoute: "bus",
+    busValue: "21",
+    changes: { epc: "21" },
+  },
+  {
+    beat: "T10",
+    phaseIndex: 3,
+    title: "T10：中断向量把服务程序入口送入 PC",
+    plain: "本例中断向量给出入口地址 80。80 经单总线写入 PC，CPU 下一次取指将从中断服务程序开始。",
+    micro: "中断向量 80 -> PC",
+    invariant: "简化模型只展示保存断点和转入服务程序，不展开堆栈与完整现场保护。",
+    controls: ["Vectorout", "PCin"],
+    source: "vector",
+    targets: ["pc"],
+    activeParts: ["vector", "pc", "cu"],
+    activeRoute: "bus",
+    busValue: "80",
+    memoryAddress: 80,
+    changes: { pc: "80" },
+  },
+]);
+
+function coCpuCyclePartClass(snapshot, key) {
+  return [
+    "co-cpu-node",
+    snapshot.source === key ? "is-source" : "",
+    snapshot.targets.includes(key) ? "is-target" : "",
+    snapshot.activeParts.includes(key) ? "is-active" : "",
+  ].filter(Boolean).join(" ");
+}
+
+function coCpuCycleNode(snapshot, key, x, y, width, height, label, note = "") {
+  const value = snapshot.registers[key] ?? "--";
+  const compact = height <= 50;
+  const labelY = compact ? 13 : 18;
+  const valueY = compact ? 28 : 36;
+  return `<g class="${coCpuCyclePartClass(snapshot, key)}" transform="translate(${x} ${y})">
+    <rect width="${width}" height="${height}"></rect>
+    <text class="co-cpu-node-label" x="${width / 2}" y="${labelY}">${escapeHtml(label)}</text>
+    <text class="co-cpu-node-value" x="${width / 2}" y="${valueY}">${escapeHtml(value)}</text>
+    ${note ? `<text class="co-cpu-node-note" x="${width / 2}" y="${height - 5}">${escapeHtml(note)}</text>` : ""}
+  </g>`;
+}
+
+function coCpuCycleConnection(snapshot, key, x, y) {
+  const bypassesBus = (snapshot.activeRoute === "memory" && key === "pc")
+    || (snapshot.activeRoute === "alu" && key === "z");
+  const active = !bypassesBus && (snapshot.source === key || snapshot.targets.includes(key));
+  return `<path class="co-cpu-wire ${active ? "is-active" : ""}" d="M ${x} ${y} H 780"></path>`;
+}
+
+function coCpuCycleDiagram(snapshot) {
+  const internalBusActive = snapshot.busValue !== null;
+  const memoryRouteActive = snapshot.activeRoute === "memory";
+  const aluRouteActive = snapshot.activeRoute === "alu";
+  const yBusActive = snapshot.source === "mdr" && snapshot.targets.includes("y");
+  const vectorBusActive = snapshot.source === "vector";
+  const pcIncrementActive = snapshot.controls.includes("PCin") && snapshot.activeRoute === "memory";
+  const decodeActive = snapshot.controls.includes("Decode");
+  const interruptActive = snapshot.activeRoute === "interrupt";
+  return `<div class="co-cpu-diagram-scroll" tabindex="0" aria-label="单总线 CPU 硬件图，可横向滚动查看">
+    <svg class="co-cpu-diagram" viewBox="0 0 920 480" role="img" aria-label="当前节拍的竖直单总线数据通路">
+      <rect class="co-cpu-frame" x="8" y="8" width="904" height="464"></rect>
+      <text class="co-cpu-zone-title" x="20" y="28">主存与专用通路</text>
+      <text class="co-cpu-zone-title" x="430" y="28">寄存器（按节拍顺序纵向排列）</text>
+      <text class="co-cpu-zone-title" x="752" y="28">单总线</text>
+      <path class="co-cpu-bus ${internalBusActive ? "is-active" : ""}" d="M 780 34 V 462"></path>
+      ${coCpuCycleConnection(snapshot, "ir", 650, 61)}
+      ${coCpuCycleConnection(snapshot, "pc", 650, 115)}
+      ${coCpuCycleConnection(snapshot, "mar", 650, 169)}
+      ${coCpuCycleConnection(snapshot, "mdr", 650, 223)}
+      ${coCpuCycleConnection(snapshot, "r0", 650, 277)}
+      ${coCpuCycleConnection(snapshot, "r1", 650, 331)}
+      ${coCpuCycleConnection(snapshot, "epc", 650, 385)}
+      ${coCpuCycleConnection(snapshot, "z", 650, 439)}
+      <path class="co-cpu-wire ${vectorBusActive ? "is-active" : ""}" d="M 240 145 H 780"></path>
+      <path class="co-cpu-wire ${memoryRouteActive ? "is-active" : ""}" d="M 430 169 H 280 V 220 H 240"></path>
+      <path class="co-cpu-wire ${memoryRouteActive ? "is-active" : ""}" d="M 240 282 H 405 V 223 H 430"></path>
+      <path class="co-cpu-wire ${yBusActive ? "is-active" : ""}" d="M 390 354 H 780"></path>
+      <path class="co-cpu-wire ${aluRouteActive ? "is-active" : ""}" d="M 780 331 V 394 H 390"></path>
+      <path class="co-cpu-wire ${aluRouteActive ? "is-active" : ""}" d="M 315 380 V 397"></path>
+      <path class="co-cpu-wire ${aluRouteActive ? "is-active" : ""}" d="M 390 428 H 410 V 439 H 430"></path>
+      <path class="co-cpu-wire ${decodeActive ? "is-active" : ""}" d="M 430 61 H 280 V 72 H 240"></path>
+      <path class="co-cpu-wire ${pcIncrementActive ? "is-active" : ""}" d="M 400 115 H 430"></path>
+      <path class="co-cpu-wire ${interruptActive ? "is-active" : ""}" d="M 8 72 H 20"></path>
+      <text class="co-cpu-wire-label" x="286" y="160">地址</text>
+      <text class="co-cpu-wire-label" x="286" y="274">外部数据</text>
+      <text class="co-cpu-wire-label" x="660" y="386">ALU 第二输入</text>
+      <text class="co-cpu-wire-label ${pcIncrementActive ? "is-active" : ""}" x="397" y="106">PC+1</text>
+      <text class="co-cpu-wire-label ${decodeActive ? "is-active" : ""}" x="285" y="52">操作码译码</text>
+      <text class="co-cpu-wire-label ${interruptActive ? "is-active" : ""}" x="10" y="62">INTR</text>
+      ${coCpuCycleNode(snapshot, "cu", 20, 40, 220, 64, "指令译码 / 控制器", snapshot.phaseIndex === 3 ? "检查 INTR，发出中断控制" : "按节拍发出控制信号")}
+      ${coCpuCycleNode(snapshot, "vector", 20, 118, 220, 54, "中断向量", "固定入口地址")}
+      ${coCpuCycleNode(snapshot, "memory", 20, 188, 220, 128, "主存", snapshot.memoryAddress === 100 ? "M[100] = 7" : snapshot.memoryAddress === 80 ? "80：中断服务程序入口" : "M[20] = ADD 指令")}
+      ${coCpuCycleNode(snapshot, "y", 240, 328, 150, 52, "Y", "ALU 暂存输入")}
+      ${coCpuCycleNode(snapshot, "alu", 240, 397, 150, 62, "ALU", snapshot.activeRoute === "alu" ? "7 + 5 = 12" : "本例执行加法")}
+      ${coCpuCycleNode(snapshot, "ir", 430, 38, 220, 46, "IR", "当前指令")}
+      ${coCpuCycleNode(snapshot, "pc", 430, 92, 220, 46, "PC", "下一条指令地址")}
+      ${coCpuCycleNode(snapshot, "mar", 430, 146, 220, 46, "MAR", "主存地址")}
+      ${coCpuCycleNode(snapshot, "mdr", 430, 200, 220, 46, "MDR", "主存数据 / 指令")}
+      ${coCpuCycleNode(snapshot, "r0", 430, 254, 220, 46, "R0", "先存地址，后存结果")}
+      ${coCpuCycleNode(snapshot, "r1", 430, 308, 220, 46, "R1", "第二个加数")}
+      ${coCpuCycleNode(snapshot, "epc", 430, 362, 220, 46, "EPC", "中断返回地址")}
+      ${coCpuCycleNode(snapshot, "z", 430, 416, 220, 46, "Z", "ALU 结果暂存")}
+      <g class="co-cpu-bus-value ${internalBusActive ? "is-active" : ""}" transform="translate(790 205)">
+        <rect width="112" height="58"></rect><text x="56" y="21">总线上的值</text><text class="value" x="56" y="44">${escapeHtml(snapshot.busValue ?? "空闲")}</text>
+      </g>
+    </svg>
+  </div>`;
+}
+
+function coCpuCyclePhaseStrip(snapshot) {
+  return `<ol class="co-cpu-phase-strip" aria-label="四个指令周期">${CO_CPU_CYCLE_PHASES.map((phase, index) => {
+    const status = index === snapshot.phaseIndex ? "is-current" : index < snapshot.phaseIndex ? "is-done" : "";
+    return `<li class="${status}"><span>${index + 1}</span><div><strong>${escapeHtml(phase.label)}</strong><small>${escapeHtml(phase.beats)} · ${escapeHtml(phase.note)}</small></div><em>${index === snapshot.phaseIndex ? "当前" : index < snapshot.phaseIndex ? "完成" : "等待"}</em></li>`;
+  }).join("")}</ol>`;
+}
+
+function coCpuCycleMemoryTable(snapshot) {
+  const rows = [
+    { address: 20, value: CO_CPU_CYCLE.instruction, meaning: "待执行的机器指令" },
+    { address: 100, value: "7", meaning: "R0 间接找到的操作数" },
+    { address: 80, value: "ISR 第一条指令", meaning: "中断服务程序入口" },
+  ];
+  return `<section class="co-cpu-memory-table"><header><span>主存观察窗</span><strong>十进制地址</strong></header><table><thead><tr><th>地址</th><th>内容</th></tr></thead><tbody>${rows.map((row) => `<tr class="${snapshot.memoryAddress === row.address ? "is-active" : ""}"><td>${row.address}</td><td><strong>${escapeHtml(row.value)}</strong><small>${escapeHtml(row.meaning)}</small></td></tr>`).join("")}</tbody></table></section>`;
+}
+
+function coCpuCycleTimeline(snapshot) {
+  const currentBeat = snapshot.beatIndex >= 0 ? snapshot.beat : "尚未开始";
+  return `<details class="co-cpu-timeline">
+    <summary><span>完整 11 拍时序</span><strong>当前 ${escapeHtml(currentBeat)} · 展开查看全流程</strong></summary>
+    <div class="co-cpu-timeline-scroll" tabindex="0" aria-label="微操作时间线，可横向滚动查看">${CO_CPU_CYCLE_BEATS.map((beat, index) => `<div class="${index === snapshot.beatIndex ? "is-current" : index < snapshot.beatIndex ? "is-done" : ""}"><span>${escapeHtml(beat.beat)}</span><strong>${escapeHtml(beat.micro)}</strong><small>${index === snapshot.beatIndex ? "正在发生" : index < snapshot.beatIndex ? "已完成" : CO_CPU_CYCLE_PHASES[beat.phaseIndex].label}</small></div>`).join("")}</div>
+  </details>`;
+}
+
+function coCpuCycleDirection(snapshot) {
+  const changedKeys = Object.keys(snapshot.changes || {}).filter((key) => CO_CPU_PART_LABELS[key]);
+  const source = CO_CPU_PART_LABELS[snapshot.source] || "等待开始";
+  const target = snapshot.targets.length
+    ? snapshot.targets.map((key) => CO_CPU_PART_LABELS[key] || key).join("、")
+    : "尚未接收";
+  let routeValue = snapshot.busValue === null ? "总线空闲" : `内部总线 = ${snapshot.busValue}`;
+  if (snapshot.activeRoute === "memory") {
+    routeValue = snapshot.changes.mdr ? `外部数据线 = ${snapshot.changes.mdr}` : "外部存储通路";
+  } else if (snapshot.activeRoute === "interrupt") {
+    routeValue = "控制信号 INTR = 1";
+  }
+  const changed = changedKeys.length
+    ? changedKeys.map((key) => `${CO_CPU_PART_LABELS[key]} = ${snapshot.registers[key]}`).join("；")
+    : "无寄存器写入";
+  const items = [
+    ["谁输出", source],
+    ["线上是什么", routeValue],
+    ["谁接收", target],
+    ["本拍变化", changed],
+  ];
+  return `<ol class="co-cpu-direction" aria-label="当前节拍数据流">${items.map(([label, value], index) => `<li><span>${index + 1}</span><small>${escapeHtml(label)}</small><strong>${escapeHtml(value)}</strong></li>`).join("")}</ol>`;
+}
+
+function coCpuCycleVisual(snapshot) {
+  const signals = snapshot.controls.length
+    ? snapshot.controls.map((signal) => `<span>${escapeHtml(signal)}</span>`).join("")
+    : `<span class="is-idle">尚未发出</span>`;
+  return `<article class="co-cpu-cycle-visual">
+    ${coCpuCyclePhaseStrip(snapshot)}
+    <section class="co-cpu-current-beat">
+      <div><span>${escapeHtml(snapshot.beat)}</span><strong>${escapeHtml(snapshot.title)}</strong><small>${escapeHtml(snapshot.plain)}</small></div>
+      <div class="co-cpu-signals" aria-label="当前微操作与有效控制信号"><em>${escapeHtml(snapshot.micro)}</em>${signals}<p>${escapeHtml(snapshot.invariant)}</p></div>
+    </section>
+    ${coCpuCycleDirection(snapshot)}
+    <div class="co-cpu-workbench"><section class="co-cpu-hardware"><header><span>当前硬件通路</span><strong>${escapeHtml(snapshot.beat === "读图" ? "先看懂数从哪里来" : `${snapshot.beat} · ${snapshot.micro}`)}</strong></header>${coCpuCycleDiagram(snapshot)}</section>${coCpuCycleMemoryTable(snapshot)}</div>
+    ${coCpuCycleTimeline(snapshot)}
+  </article>`;
+}
+
+function coCpuCycleSnapshot(overrides = {}) {
+  return {
+    beat: "读图",
+    beatIndex: -1,
+    phaseIndex: 0,
+    title: "先读懂固定指令和初始条件",
+    micro: "M[R0] + R1 -> R0",
+    plain: "R0 中的 100 是主存地址。先取出 M[100]=7，再与 R1 中的 5 相加，最终把 12 写回 R0。",
+    invariant: "左侧始终显示初始条件；主图中的寄存器值才是当前节拍执行后的状态。",
+    controls: [],
+    source: "",
+    targets: [],
+    activeParts: [],
+    activeRoute: "",
+    busValue: null,
+    memoryAddress: null,
+    changes: {},
+    registers: {
+      cu: "等待取指",
+      vector: String(CO_CPU_CYCLE.interruptVector),
+      memory: "指令 + 数据",
+      ir: "--",
+      pc: String(CO_CPU_CYCLE.instructionAddress),
+      mar: "--",
+      mdr: "--",
+      r0: String(CO_CPU_CYCLE.operandAddress),
+      r1: String(CO_CPU_CYCLE.registerValue),
+      y: "--",
+      alu: "加法",
+      z: "--",
+      epc: "--",
+    },
+    ...overrides,
+  };
+}
+
+class CoCpuCycleLab extends CoBaseLab {
+  constructor() {
+    super("固定 ADD · 四周期 / 11 拍");
+  }
+
+  run() {
+    const steps = [];
+    const registers = { ...coCpuCycleSnapshot().registers };
+    const introSnapshot = coCpuCycleSnapshot({ registers: { ...registers } });
+    const introStep = demoStep(
+      "读懂指令",
+      `先读懂 ${CO_CPU_CYCLE.instruction}`,
+      "R0 中的 100 是主存地址：先取出 M[100]=7，再与 R1 中的 5 相加，最后把 12 写回 R0。",
+      "通俗写法：主存[ R0 中的地址 ] + R1 -> R0",
+      coCpuCycleVisual(introSnapshot),
+    );
+    introStep.summary = "初始 · PC=20 · R0=100 · R1=5";
+    steps.push(introStep);
+    CO_CPU_CYCLE_BEATS.forEach((beat, beatIndex) => {
+      Object.assign(registers, beat.changes);
+      const snapshot = coCpuCycleSnapshot({
+        ...beat,
+        beatIndex,
+        registers: {
+          ...registers,
+          cu: beat.controls.join(" · ") || "等待",
+          alu: beat.activeRoute === "alu" ? "7 + 5 = 12" : "加法",
+        },
+      });
+      const step = demoStep(
+        CO_CPU_CYCLE_PHASES[beat.phaseIndex].label,
+        beat.title,
+        beat.plain,
+        `${beat.micro}。${beat.invariant}`,
+        coCpuCycleVisual(snapshot),
+      );
+      step.summary = beatIndex === CO_CPU_CYCLE_BEATS.length - 1
+        ? "完成 · R0=12 · EPC=21 · PC=80"
+        : `${beat.beat} · PC=${registers.pc} · R0=${registers.r0}`;
+      steps.push(step);
+    });
+    this.lastSummary = "R0=12 · EPC=21 · PC=80";
+    return steps;
+  }
+}
+
+const CO_CONTROLLER_MICROPROGRAM = Object.freeze([
+  Object.freeze({ address: 30, beat: "T5", controls: ["MDRout", "Yin"], judge: "顺序", next: "31", action: "MDR 中的 7 送入 Y" }),
+  Object.freeze({ address: 31, beat: "T6", controls: ["R1out", "ALUin", "ADD", "Zin"], judge: "顺序", next: "32", action: "Y 中的 7 与 R1 中的 5 相加，结果 12 写入 Z" }),
+  Object.freeze({ address: 32, beat: "T7", controls: ["Zout", "R0in"], judge: "顺序", next: "33", action: "Z 中的 12 写回 R0" }),
+  Object.freeze({ address: 33, beat: "结束判断", controls: ["CheckINTR"], judge: "检查 INTR", next: "0 / 40", action: "INTR=1，因此转到中断微程序入口 40" }),
+  Object.freeze({ address: 40, beat: "T8", controls: ["PCout", "EPCin"], judge: "顺序", next: "41", action: "下一拍将把断点 21 保存到 EPC" }),
+]);
+
+const CO_CONTROLLER_SIGNAL_MEANINGS = Object.freeze({
+  MDRout: "MDR 输出到内部总线",
+  Yin: "Y 接收总线数据",
+  R1out: "R1 输出到内部总线",
+  ALUin: "ALU 接收总线输入",
+  ADD: "ALU 选择加法",
+  Zin: "Z 接收 ALU 结果",
+  Zout: "Z 输出到内部总线",
+  R0in: "R0 接收总线数据",
+  CheckINTR: "检查中断请求",
+  PCout: "PC 输出到内部总线",
+  EPCin: "EPC 接收断点",
+});
+
+function coControllerMicroRow(address) {
+  return CO_CONTROLLER_MICROPROGRAM.find((row) => row.address === address) || null;
+}
+
+function coControllerFlowNode(key, label, value, snapshot) {
+  const state = snapshot.activeFlow === key
+    ? "is-active"
+    : snapshot.completedFlow.includes(key)
+      ? "is-done"
+      : "";
+  return `<div class="co-controller-flow-node ${state}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`;
+}
+
+function coControllerCommandPath(snapshot) {
+  const row = coControllerMicroRow(snapshot.currentAddress);
+  const nodes = [
+    coControllerFlowNode("opcode", "机器指令操作码", "ADD", snapshot),
+    coControllerFlowNode("entry", "入口映射", "ADD → 地址 30", snapshot),
+    coControllerFlowNode("cmar", "CMAR", snapshot.cmarAddress === null ? "等待" : `地址 ${snapshot.cmarAddress}`, snapshot),
+    coControllerFlowNode("store", "控制存储器", row ? `读第 ${row.address} 行` : "保存整段微程序", snapshot),
+    coControllerFlowNode("cmdr", "CMDR", row ? `${row.controls.join(" + ")}` : "等待微指令", snapshot),
+  ];
+  return `<div class="co-controller-command-path" aria-label="微指令读取主线">${nodes.map((node, index) => `${node}${index < nodes.length - 1 ? '<i aria-hidden="true">→</i>' : ""}`).join("")}</div>`;
+}
+
+function coControllerStore(snapshot) {
+  const rows = CO_CONTROLLER_MICROPROGRAM.map((row) => {
+    const rowClass = row.address === snapshot.currentAddress
+      ? "is-current"
+      : snapshot.completedAddresses.includes(row.address)
+        ? "is-done"
+        : row.address === snapshot.nextAddress
+          ? "is-next"
+          : "";
+    const stateLabel = row.address === snapshot.currentAddress
+      ? "正在读取"
+      : snapshot.completedAddresses.includes(row.address)
+        ? "已经执行"
+        : row.address === snapshot.nextAddress
+          ? "下一地址"
+          : "等待";
+    return `<tr class="${rowClass}"><td><strong>地址 ${row.address}</strong><small>${escapeHtml(row.beat)}</small></td><td><code>${escapeHtml(row.controls.join(" · "))}</code></td><td>${escapeHtml(row.judge)}</td><td><code>${escapeHtml(row.next)}</code></td><td><span>${stateLabel}</span></td></tr>`;
+  }).join("");
+  return `<section class="co-controller-store"><header><div><span>控制存储器</span><strong>ADD 的微程序片段</strong></div><small>地址 30 是课堂设定的微地址，不是主存地址</small></header><div class="co-controller-table-wrap"><table><thead><tr><th>微地址</th><th>控制字段</th><th>判断字段</th><th>下地址</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+
+function coControllerField(label, value, note, active = false) {
+  return `<div class="co-controller-field ${active ? "is-active" : ""}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`;
+}
+
+function coControllerAction(snapshot) {
+  const isDriving = snapshot.actionAddress !== null;
+  const address = snapshot.actionAddress;
+  let nodes = [
+    ["CMDR 控制位", "等待置 1", "微命令来源"],
+    ["硬件控制线", "全部为 0", "尚未发出"],
+    ["数据通路", "保持原值", "没有数据搬运"],
+  ];
+  if (address === 30) {
+    nodes = [["MDR", "7", "源"], ["内部总线", "7", "传送"], ["Y", "7", "接收"]];
+  } else if (address === 31) {
+    nodes = [["Y", "7", "ALU 左输入"], ["R1", "5", "总线输入"], ["ALU", "7 + 5", "执行 ADD"], ["Z", "12", "锁存结果"]];
+  } else if (address === 32) {
+    nodes = [["Z", "12", "源"], ["内部总线", "12", "传送"], ["R0", "12", "写回"]];
+  } else if (address === 33) {
+    nodes = [["INTR", "1", "有中断"], ["下地址逻辑", "选择 40", "条件转移"], ["CMAR", "40", "中断入口"]];
+  }
+  return `<section class="co-controller-action ${isDriving ? "is-driving" : ""}"><header><span>控制信号实际驱动了什么</span><strong>${isDriving ? escapeHtml(coControllerMicroRow(address)?.action || "") : "先读出微指令，再打开对应硬件控制门"}</strong></header><div class="co-controller-action-flow">${nodes.map(([label, value, note], index) => `<div class="co-controller-action-node"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong>${note ? `<small>${escapeHtml(note)}</small>` : ""}</div>${index < nodes.length - 1 ? '<i aria-hidden="true">→</i>' : ""}`).join("")}</div></section>`;
+}
+
+function coControllerInstruction(snapshot) {
+  const row = coControllerMicroRow(snapshot.currentAddress);
+  const controls = row ? row.controls.join(" · ") : "尚未读出";
+  const judge = row ? row.judge : "尚未读出";
+  const next = row ? row.next : "尚未读出";
+  const fieldsActive = snapshot.fieldsActive;
+  return `<section class="co-controller-current"><header><div><span>CMDR 当前微指令</span><strong>${row ? `地址 ${row.address} · ${row.beat}` : "等待入口映射"}</strong></div><small>水平型：一条微指令可同时发出多个微命令</small></header><div class="co-controller-fields">${coControllerField("控制字段", controls, "1 拍内同时发出的微命令", fieldsActive === "all" || fieldsActive === "control")}${coControllerField("判断字段", judge, "决定是否检查条件", fieldsActive === "all" || fieldsActive === "judge")}${coControllerField("下地址字段", next, "决定下一条微指令在哪里", fieldsActive === "all" || fieldsActive === "next")}</div><div class="co-controller-signal-meanings">${row ? row.controls.map((signal) => `<span><code>${escapeHtml(signal)}</code>${escapeHtml(CO_CONTROLLER_SIGNAL_MEANINGS[signal])}</span>`).join("") : "<span>微命令会在这里翻译成直白的硬件动作。</span>"}</div>${coControllerAction(snapshot)}</section>`;
+}
+
+function coControllerCompare(snapshot) {
+  const state = snapshot.compareActive ? "is-active" : snapshot.compareDone ? "is-done" : "";
+  const signals = "R1out · ALUin · ADD · Zin";
+  return `<section class="co-controller-compare ${state}"><header><span>同一拍 T6 对照</span><strong>来源不同，最终控制信号完全相同</strong></header><div class="co-controller-compare-paths"><div><b>硬布线</b><span>ADD 译码</span><i>+</i><span>节拍 T6</span><i>→</i><strong>组合逻辑阵列</strong><i>→</i><code>${signals}</code></div><div><b>微程序</b><span>CMAR=31</span><i>→</i><span>读控制存储器</span><i>→</i><strong>控制字段</strong><i>→</i><code>${signals}</code></div></div><p>两者都让 R1 的 5 进入 ALU，与 Y 中的 7 相加，再把 12 写入 Z；区别只在“信号从哪里产生”。</p></section>`;
+}
+
+function coControllerVisual(snapshot) {
+  return `<article class="co-controller-visual" data-stage="${snapshot.stageIndex}">${coControllerCommandPath(snapshot)}<div class="co-controller-main">${coControllerStore(snapshot)}${coControllerInstruction(snapshot)}</div>${coControllerCompare(snapshot)}</article>`;
+}
+
+function coControllerSnapshot(overrides = {}) {
+  return {
+    stageIndex: 0,
+    currentAddress: null,
+    cmarAddress: null,
+    nextAddress: null,
+    actionAddress: null,
+    activeFlow: "entry",
+    completedFlow: ["opcode"],
+    completedAddresses: [],
+    fieldsActive: "",
+    compareActive: false,
+    compareDone: false,
+    ...overrides,
+  };
+}
+
+class CoControllerLab extends CoBaseLab {
+  constructor() {
+    super("等待从 ADD 操作码进入微程序");
+  }
+
+  run() {
+    const definitions = [
+      {
+        tag: "入口映射",
+        title: "第 1 步：ADD 操作码定位微程序入口",
+        text: "IR 中保存的是机器指令 ADD (R0), R1。入口映射只查看操作码 ADD，把这条机器指令对应的第一条微指令定位到地址 30。",
+        formula: "一条机器指令 ADD → 一段微程序；这里从微地址 30 开始。",
+        snapshot: { stageIndex: 0, activeFlow: "entry", completedFlow: ["opcode"] },
+        summary: "ADD → 微程序入口地址 30",
+      },
+      {
+        tag: "读取微指令",
+        title: "第 2 步：CMAR 读取地址 30 的微指令",
+        text: "CMAR 相当于微程序自己的“下一条地址寄存器”。它把 30 送给控制存储器，读出的整条微指令进入 CMDR。CMAR 不是 PC，CMDR 也不是主存的 MDR。",
+        formula: "CMAR=30 → 读控制存储器第 30 行 → CMDR。",
+        snapshot: { stageIndex: 1, currentAddress: 30, cmarAddress: 30, activeFlow: "store", completedFlow: ["opcode", "entry", "cmar"], fieldsActive: "" },
+        summary: "CMAR=30 · CMDR 已取得微指令",
+      },
+      {
+        tag: "微指令格式",
+        title: "第 3 步：把微指令拆成三个字段",
+        text: "控制字段回答“本拍打开哪些控制门”，判断字段回答“要不要检查条件”，下地址字段回答“下一条微指令在哪里”。地址 30 同时置 1 的是 MDRout 和 Yin。",
+        formula: "微指令 = 控制字段 + 判断字段 + 下地址字段。",
+        snapshot: { stageIndex: 2, currentAddress: 30, cmarAddress: 30, activeFlow: "cmdr", completedFlow: ["opcode", "entry", "cmar", "store"], fieldsActive: "all" },
+        summary: "地址 30 · 三个字段已经展开",
+      },
+      {
+        tag: "发出微命令",
+        title: "第 4 步：地址 30 发出 MDRout、Yin",
+        text: "一条微指令中的两个控制位同时有效：MDR 打开输出门，Y 打开输入门。于是 MDR 中的操作数 7 经内部总线进入 Y。每一个控制位对应一个微命令。",
+        formula: "MDRout + Yin：MDR(7) → 内部总线 → Y(7)。",
+        snapshot: { stageIndex: 3, currentAddress: 30, cmarAddress: 30, actionAddress: 30, activeFlow: "cmdr", completedFlow: ["opcode", "entry", "cmar", "store"], fieldsActive: "control" },
+        summary: "T5 · Y=7",
+      },
+      {
+        tag: "形成下地址",
+        title: "第 5 步：下地址字段把 CMAR 改为 31",
+        text: "本条微指令的判断字段是“顺序”，因此不检查外部条件，直接把下地址 31 装入 CMAR。下一微周期将读取地址 31。",
+        formula: "顺序执行：CMAR ← 31。",
+        snapshot: { stageIndex: 4, currentAddress: 30, cmarAddress: 31, nextAddress: 31, activeFlow: "cmar", completedFlow: ["opcode", "entry", "store", "cmdr"], completedAddresses: [30], fieldsActive: "next" },
+        summary: "地址 30 已完成 · CMAR=31",
+      },
+      {
+        tag: "并行微命令",
+        title: "第 6 步：地址 31 并行发出四个微命令",
+        text: "水平型微指令的关键是“同一拍并行”：R1out 把 5 送入 ALU，ALUin 允许接收，ADD 选择加法，Zin 把结果 12 锁存到 Z。",
+        formula: "R1out + ALUin + ADD + Zin：7 + 5 → Z(12)。",
+        snapshot: { stageIndex: 5, currentAddress: 31, cmarAddress: 31, actionAddress: 31, activeFlow: "cmdr", completedFlow: ["opcode", "entry", "cmar", "store"], completedAddresses: [30], fieldsActive: "control", compareActive: true },
+        summary: "T6 · Z=12 · 四个微命令并行",
+      },
+      {
+        tag: "结果写回",
+        title: "第 7 步：地址 32 把结果写回 R0",
+        text: "顺序进入地址 32 后，Zout 与 R0in 同时有效。Z 中的 12 经内部总线写回 R0，ADD 的执行结果正式生效。",
+        formula: "Zout + R0in：Z(12) → 内部总线 → R0(12)。",
+        snapshot: { stageIndex: 6, currentAddress: 32, cmarAddress: 32, actionAddress: 32, activeFlow: "cmdr", completedFlow: ["opcode", "entry", "cmar", "store"], completedAddresses: [30, 31], fieldsActive: "control", compareDone: true },
+        summary: "T7 · R0=12 · ADD 执行完成",
+      },
+      {
+        tag: "条件转移",
+        title: "第 8 步：地址 33 按 INTR 选择下一个微地址",
+        text: "结束微指令检查中断请求。本例 INTR=1，所以下地址逻辑不回到公共取指入口 0，而是选择中断微程序入口 40。地址 40 下一拍将发出 PCout、EPCin。",
+        formula: "INTR=0 → 地址 0；INTR=1 → 地址 40。本例 CMAR ← 40。",
+        snapshot: { stageIndex: 7, currentAddress: 33, cmarAddress: 40, nextAddress: 40, actionAddress: 33, activeFlow: "cmar", completedFlow: ["opcode", "entry", "store", "cmdr"], completedAddresses: [30, 31, 32], fieldsActive: "judge", compareDone: true },
+        summary: "ADD 微程序结束 · INTR=1 → 地址 40",
+      },
+    ];
+    const steps = definitions.map((definition) => {
+      const snapshot = coControllerSnapshot(definition.snapshot);
+      const step = demoStep(definition.tag, definition.title, definition.text, definition.formula, coControllerVisual(snapshot));
+      step.summary = definition.summary;
+      return step;
+    });
+    this.lastSummary = "ADD 微程序：地址 30 → 31 → 32 → 33 → 40";
+    return steps;
+  }
+}
+
+const CO_PIPELINE_STAGES = Object.freeze([
+  Object.freeze({ id: "IF", label: "取指", note: "读取机器指令" }),
+  Object.freeze({ id: "ID", label: "译码", note: "读寄存器" }),
+  Object.freeze({ id: "EX", label: "执行", note: "ALU / 分支判断" }),
+  Object.freeze({ id: "MEM", label: "访存", note: "读写数据存储器" }),
+  Object.freeze({ id: "WB", label: "写回", note: "更新目的寄存器" }),
+]);
+
+const CO_PIPELINE_SCENARIOS = Object.freeze({
+  ideal: Object.freeze({
+    id: "ideal",
+    title: "理想流水",
+    short: "三条无关指令连续进入流水线",
+    model: "分离的指令 / 数据存储器，无数据相关",
+    instructions: Object.freeze([
+      Object.freeze({ id: "I1", code: "ADD R1,R2,R3", schedule: ["IF", "ID", "EX", "MEM", "WB", "", ""] }),
+      Object.freeze({ id: "I2", code: "SUB R4,R5,R6", schedule: ["", "IF", "ID", "EX", "MEM", "WB", ""] }),
+      Object.freeze({ id: "I3", code: "AND R7,R8,R9", schedule: ["", "", "IF", "ID", "EX", "MEM", "WB"] }),
+    ]),
+    events: Object.freeze({}),
+    stalls: Object.freeze([]),
+    flushes: Object.freeze([]),
+  }),
+  forwarding: Object.freeze({
+    id: "forwarding",
+    title: "ALU 数据转发",
+    short: "RAW 相关通过旁路解决，不暂停",
+    model: "带 EX/MEM → EX 转发通路",
+    instructions: Object.freeze([
+      Object.freeze({ id: "I1", code: "ADD R1,R2,R3", schedule: ["IF", "ID", "EX", "MEM", "WB", "", ""] }),
+      Object.freeze({ id: "I2", code: "SUB R4,R1,R5", schedule: ["", "IF", "ID", "EX", "MEM", "WB", ""] }),
+      Object.freeze({ id: "I3", code: "AND R6,R7,R8", schedule: ["", "", "IF", "ID", "EX", "MEM", "WB"] }),
+    ]),
+    events: Object.freeze({
+      4: Object.freeze({ kind: "forward", headline: "发现 RAW 相关，立即转发", detect: "SUB.EX 需要 ADD 产生的 R1", reason: "ADD 尚未进入 WB，寄存器堆里的 R1 还是旧值", handle: "把 EX/MEM 中的 ADD 结果直接送到 SUB 的 EX 输入", result: "不暂停，节省等待写回的周期", focusCells: ["0-4", "1-4"], focusStages: ["EX", "MEM"] }),
+    }),
+    stalls: Object.freeze([]),
+    flushes: Object.freeze([]),
+  }),
+  loadUse: Object.freeze({
+    id: "loadUse",
+    title: "Load-use 停顿",
+    short: "即使有转发，紧邻使用仍要停一拍",
+    model: "带转发与冒险检测单元",
+    instructions: Object.freeze([
+      Object.freeze({ id: "I1", code: "LW R1,0(R2)", schedule: ["IF", "ID", "EX", "MEM", "WB", "", ""] }),
+      Object.freeze({ id: "I2", code: "ADD R3,R1,R4", schedule: ["", "IF", "ID", "ID·停顿", "EX", "MEM", "WB"] }),
+    ]),
+    events: Object.freeze({
+      4: Object.freeze({ kind: "stall", headline: "数据还没读出，必须停一拍", detect: "ADD 下一拍进入 EX 就要使用 R1", reason: "LW 的数据到本拍 MEM 结束时才产生，来不及供同拍 EX 使用", handle: "冻结 PC 和 IF/ID，并向 EX 插入一个气泡", result: "暂停 1 拍", focusCells: ["0-4", "1-4"], focusStages: ["ID", "EX", "MEM"], bubbleStage: "EX" }),
+      5: Object.freeze({ kind: "forward", headline: "停顿后数据已经可以转发", detect: "LW 的数据已位于 MEM/WB", reason: "ADD 现在才进入 EX", handle: "从 MEM/WB 把 R1 转发给 ADD", result: "继续执行，不再额外暂停", focusCells: ["0-5", "1-5"], focusStages: ["EX", "WB"] }),
+    }),
+    stalls: Object.freeze([{ cycle: 4, count: 1 }]),
+    flushes: Object.freeze([]),
+  }),
+  branch: Object.freeze({
+    id: "branch",
+    title: "分支冲刷",
+    short: "BEQ 在 EX 判定跳转，作废两条错误指令",
+    model: "默认顺序取指，分支在 EX 阶段确定",
+    instructions: Object.freeze([
+      Object.freeze({ id: "I1", code: "BEQ R1,R2,L", schedule: ["IF", "ID", "EX", "MEM", "WB", "", "", ""] }),
+      Object.freeze({ id: "I2", code: "ADD R3,R4,R5", role: "错误路径", discarded: true, schedule: ["", "IF", "ID", "冲刷", "", "", "", ""] }),
+      Object.freeze({ id: "I3", code: "SUB R6,R7,R8", role: "错误路径", discarded: true, schedule: ["", "", "IF", "冲刷", "", "", "", ""] }),
+      Object.freeze({ id: "L", code: "OR R9,R10,R11", role: "跳转目标", schedule: ["", "", "", "IF", "ID", "EX", "MEM", "WB"] }),
+    ]),
+    events: Object.freeze({
+      3: Object.freeze({ kind: "flush", headline: "BEQ 在 EX 判断为跳转成功", detect: "BEQ 得到 R1=R2，目标地址为 L", reason: "ADD 已在 ID、SUB 已在 IF，但它们属于顺序地址的错误路径", handle: "作废 IF/ID 中两条指令，把 PC 改为 L", result: "冲刷 2 条指令", focusCells: ["0-3", "1-3", "2-3"], focusStages: ["IF", "ID", "EX"] }),
+      4: Object.freeze({ kind: "flush", headline: "清空错误路径并从 L 重新取指", detect: "ADD、SUB 标记为冲刷", reason: "它们尚未产生体系结构可见结果", handle: "目标指令 OR 从 IF 进入流水线", result: "分支代价为 2 拍", focusCells: ["1-4", "2-4", "3-4"], focusStages: ["IF"] }),
+    }),
+    stalls: Object.freeze([]),
+    flushes: Object.freeze([{ cycle: 3, count: 2 }]),
+  }),
+  structural: Object.freeze({
+    id: "structural",
+    title: "结构冲突",
+    short: "单端口存储器无法同时取指和访存",
+    model: "本小节切换为指令、数据共用单端口存储器",
+    instructions: Object.freeze([
+      Object.freeze({ id: "I1", code: "LW R1,0(R2)", schedule: ["IF", "ID", "EX", "MEM", "WB", "", "", "", ""] }),
+      Object.freeze({ id: "I2", code: "ADD R3,R4,R5", schedule: ["", "IF", "ID", "EX", "MEM", "WB", "", "", ""] }),
+      Object.freeze({ id: "I3", code: "SUB R6,R7,R8", schedule: ["", "", "IF", "ID", "EX", "MEM", "WB", "", ""] }),
+      Object.freeze({ id: "I4", code: "AND R9,R10,R11", schedule: ["", "", "", "IF·等待", "IF", "ID", "EX", "MEM", "WB"] }),
+    ]),
+    events: Object.freeze({
+      4: Object.freeze({ kind: "structural", headline: "两项工作争用同一个存储器端口", detect: "LW.MEM 与下一条指令 IF 同时申请存储器", reason: "统一存储器只有一个端口，一拍只能服务一次访问", handle: "让 IF 等待一拍；也可通过分离指令 / 数据存储器消除冲突", result: "取指暂停 1 拍", focusCells: ["0-4", "3-4"], focusStages: ["IF", "MEM"] }),
+    }),
+    stalls: Object.freeze([{ cycle: 4, count: 1 }]),
+    flushes: Object.freeze([]),
+  }),
+});
+
+function coPipelineStageFromCell(cell) {
+  return CO_PIPELINE_STAGES.find((stage) => String(cell || "").startsWith(stage.id))?.id || "";
+}
+
+function coPipelineDefaultEvent(scenario, cycle) {
+  const occupied = scenario.instructions
+    .map((instruction) => ({ instruction, cell: instruction.schedule[cycle - 1] }))
+    .filter((item) => item.cell && !String(item.cell).includes("冲刷"));
+  const summary = occupied.length
+    ? occupied.map((item) => `${item.instruction.id}.${item.cell}`).join("、")
+    : "当前没有有效指令占用流水段";
+  return {
+    kind: "clear",
+    headline: cycle === 1 ? "第一条指令进入 IF" : "本拍没有检测到冲突",
+    detect: summary,
+    reason: "本拍使用的硬件资源互不冲突，操作数也已经就绪",
+    handle: "时钟到来后，各条指令同时向下一段推进",
+    result: "无需暂停、转发或冲刷",
+    focusCells: [],
+    focusStages: [],
+  };
+}
+
+function coPipelineEvent(scenario, cycle) {
+  return scenario.events[cycle] || coPipelineDefaultEvent(scenario, cycle);
+}
+
+function coPipelineStageStrip(scenario, cycle, event) {
+  const stages = CO_PIPELINE_STAGES.map((stage) => {
+    const occupant = scenario.instructions.find((instruction) => coPipelineStageFromCell(instruction.schedule[cycle - 1]) === stage.id);
+    const bubble = event.bubbleStage === stage.id;
+    const focused = event.focusStages.includes(stage.id);
+    const state = bubble ? "is-bubble" : focused ? `is-hazard is-${event.kind}` : occupant ? "is-active" : "";
+    const value = bubble ? "气泡" : occupant ? `${occupant.id} · ${instructionCellLabel(occupant.schedule[cycle - 1])}` : "空闲";
+    return `<div class="co-pipeline-stage ${state}"><span>${stage.id}</span><strong>${escapeHtml(stage.label)}</strong><small>${escapeHtml(stage.note)}</small><em>${escapeHtml(value)}</em></div>`;
+  }).join("");
+  return `<section class="co-pipeline-stage-strip"><header><span>当前时钟</span><strong>C${cycle}</strong><small>${escapeHtml(scenario.model)}</small></header>${stages}</section>`;
+}
+
+function instructionCellLabel(cell) {
+  if (!cell) return "空闲";
+  if (cell === "ID·停顿") return "ID 停顿";
+  if (cell === "IF·等待") return "IF 等待";
+  return cell;
+}
+
+function coPipelineCellClass(cell, rowIndex, cycle, currentCycle, event) {
+  const classes = ["co-pipeline-cell"];
+  if (cycle === currentCycle) classes.push("is-column-current");
+  if (!cell || cycle > currentCycle) return classes.join(" ");
+  if (String(cell).includes("冲刷")) classes.push("is-flush");
+  else if (String(cell).includes("停顿") || String(cell).includes("等待")) classes.push("is-stall");
+  else if (cycle === currentCycle) classes.push("is-current");
+  else classes.push("is-done");
+  if (event.focusCells.includes(`${rowIndex}-${cycle}`)) classes.push("is-focus");
+  return classes.join(" ");
+}
+
+function coPipelineGrid(scenario, cycle, event) {
+  const maxCycles = Math.max(...scenario.instructions.map((instruction) => instruction.schedule.length));
+  const headers = Array.from({ length: maxCycles }, (_, index) => `<div class="co-pipeline-cycle-head ${index + 1 === cycle ? "is-current" : ""}">C${index + 1}</div>`).join("");
+  const rows = scenario.instructions.map((instruction, rowIndex) => {
+    const label = `<div class="co-pipeline-instruction ${instruction.discarded && cycle >= 3 ? "is-discarded" : ""}"><span>${escapeHtml(instruction.id)}</span><strong>${escapeHtml(instruction.code)}</strong>${instruction.role ? `<small>${escapeHtml(instruction.role)}</small>` : ""}</div>`;
+    const cells = Array.from({ length: maxCycles }, (_, index) => {
+      const cellCycle = index + 1;
+      const raw = instruction.schedule[index] || "";
+      const visible = cellCycle <= cycle;
+      const display = visible && raw ? instructionCellLabel(raw) : "";
+      return `<div class="${coPipelineCellClass(raw, rowIndex, cellCycle, cycle, event)}"><strong>${display ? escapeHtml(display) : "·"}</strong><small>${display ? (cellCycle === cycle ? "本拍" : "完成") : ""}</small></div>`;
+    }).join("");
+    return `${label}${cells}`;
+  }).join("");
+  return `<section class="co-pipeline-grid-section"><header><div><span>指令 × 时钟周期</span><strong>${escapeHtml(scenario.title)}</strong></div><small>未来周期保持空白；每点一次“下一步”只推进一个时钟</small></header><div class="co-pipeline-grid" style="--pipeline-cycles:${maxCycles}"><div class="co-pipeline-grid-corner">指令</div>${headers}${rows}</div></section>`;
+}
+
+function coPipelineEventBand(event) {
+  const items = [
+    ["检测到什么", event.detect],
+    ["为什么会这样", event.reason],
+    ["本拍如何处理", event.handle],
+    ["造成什么结果", event.result],
+  ];
+  return `<section class="co-pipeline-event is-${event.kind}"><header><span>本拍判定</span><strong>${escapeHtml(event.headline)}</strong></header><div>${items.map(([label, value], index) => `<article class="${index === 2 ? "is-decision" : ""}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>`).join("")}</div></section>`;
+}
+
+function coPipelineMetrics(scenario, cycle) {
+  const usefulInstructions = scenario.instructions.filter((instruction) => !instruction.discarded);
+  const committed = usefulInstructions.filter((instruction) => {
+    const finishCycle = instruction.schedule.findIndex((cell) => cell === "WB") + 1;
+    return finishCycle > 0 && finishCycle <= cycle;
+  }).length;
+  const stalls = scenario.stalls.filter((item) => item.cycle <= cycle).reduce((sum, item) => sum + item.count, 0);
+  const flushes = scenario.flushes.filter((item) => item.cycle <= cycle).reduce((sum, item) => sum + item.count, 0);
+  const maxCycles = Math.max(...scenario.instructions.map((instruction) => instruction.schedule.length));
+  const final = cycle === maxCycles;
+  const lastMetric = final ? `本例 CPI=${(maxCycles / usefulInstructions.length).toFixed(2)}` : `已完成 ${committed} 条`;
+  return `<footer class="co-pipeline-metrics"><span><strong>C${cycle}</strong>当前周期</span><span><strong>${stalls}</strong>累计暂停</span><span><strong>${flushes}</strong>累计冲刷</span><span><strong>${escapeHtml(lastMetric)}</strong>${final ? "含装入 / 排空" : "尚未结束"}</span><p>短序列 CPI 会受装入和排空影响；指令足够多且无冲突时，稳定 CPI 才趋近 1。</p></footer>`;
+}
+
+function coPipelineVisual(scenario, cycle) {
+  const event = coPipelineEvent(scenario, cycle);
+  return `<article class="co-pipeline-visual">${coPipelineStageStrip(scenario, cycle, event)}${coPipelineGrid(scenario, cycle, event)}${coPipelineEventBand(event)}${coPipelineMetrics(scenario, cycle)}</article>`;
+}
+
+class CoPipelineLab extends CoBaseLab {
+  constructor() {
+    super("理想流水 · 等待第一条指令进入 IF");
+  }
+
+  run(scenarioId = "ideal") {
+    const scenario = CO_PIPELINE_SCENARIOS[scenarioId] || CO_PIPELINE_SCENARIOS.ideal;
+    const maxCycles = Math.max(...scenario.instructions.map((instruction) => instruction.schedule.length));
+    const steps = Array.from({ length: maxCycles }, (_, index) => {
+      const cycle = index + 1;
+      const event = coPipelineEvent(scenario, cycle);
+      const step = demoStep(
+        scenario.title,
+        `时钟 C${cycle}：${event.headline}`,
+        `${event.detect}。${event.handle}。`,
+        `${event.reason}；${event.result}。`,
+        coPipelineVisual(scenario, cycle),
+      );
+      step.summary = `${scenario.title} · C${cycle}/${maxCycles} · ${event.result}`;
+      return step;
+    });
+    this.lastSummary = `${scenario.title} · 共 ${maxCycles} 个时钟周期`;
+    return steps;
+  }
+}
+
+const CO_INSTRUCTION_MODULE_IDS = Object.freeze([
+  "co-instruction-encoding",
+  "co-instruction-pc",
+  "co-data-addressing",
+  "co-assembly-reading",
+  "co-control-flow",
+  "co-function-call",
+  "co-cisc-risc",
+]);
+
+function coInstructionProcess(items, activeIndex) {
+  return `<ol class="co-instruction-process">${items.map((item, index) => {
+    const state = index < activeIndex ? "is-done" : index === activeIndex ? "is-active" : "";
+    return `<li class="${state}" aria-current="${index === activeIndex ? "step" : "false"}"><span>${String(index + 1).padStart(2, "0")}</span><strong>${escapeHtml(item)}</strong></li>`;
+  }).join("")}</ol>`;
+}
+
+function coInstructionVisual({ kicker, title, subtitle, process, activeIndex, body, facts = [] }) {
+  return `<article class="co-instruction-visual">
+    <header class="co-instruction-visual-head">
+      <div><span>${escapeHtml(kicker)}</span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(subtitle)}</small></div>
+      ${coInstructionProcess(process, activeIndex)}
+    </header>
+    <div class="co-instruction-visual-body">${body}</div>
+    <footer class="co-instruction-facts">${facts.map((fact) => `<span><small>${escapeHtml(fact[0])}</small><strong>${escapeHtml(fact[1])}</strong></span>`).join("")}</footer>
+  </article>`;
+}
+
+function coInstructionCode(lines, activeLines = []) {
+  const active = new Set(activeLines);
+  return `<pre class="co-instruction-code">${lines.map((line, index) => `<span class="${active.has(index) ? "is-active" : index < Math.min(...activeLines, Infinity) ? "is-done" : ""}"><i>${String(index + 1).padStart(2, "0")}</i><code>${escapeHtml(line)}</code></span>`).join("")}</pre>`;
+}
+
+function coInstructionRegisters(registers, active = []) {
+  const activeSet = new Set(active);
+  return `<dl class="co-instruction-registers">${Object.entries(registers).map(([name, value]) => `<div class="${activeSet.has(name) ? "is-active" : ""}"><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`;
+}
+
+function coInstructionMemory(rows, active = [], noteLabel = "说明") {
+  const activeSet = new Set(active.map(String));
+  return `<div class="co-instruction-memory"><header><span>地址</span><span>内容</span><span>${escapeHtml(noteLabel)}</span></header>${rows.map(([address, value, note = ""]) => `<div class="${activeSet.has(String(address)) ? "is-active" : ""}"><code>${escapeHtml(address)}</code><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`).join("")}</div>`;
+}
+
+function coInstructionArrow(label, active = true) {
+  return `<div class="co-instruction-arrow ${active ? "is-active" : ""}"><span>${escapeHtml(label)}</span><i aria-hidden="true">→</i></div>`;
+}
+
+class CoInstructionScenarioLab extends CoBaseLab {
+  constructor(summary, scenarios, defaultScenario, renderer) {
+    super(summary);
+    this.scenarios = scenarios;
+    this.activeScenario = defaultScenario;
+    this.renderer = renderer;
+  }
+
+  run(scenarioId = this.activeScenario) {
+    const scenario = this.scenarios[scenarioId] || this.scenarios[this.activeScenario];
+    this.activeScenario = scenario.id;
+    const steps = scenario.frames.map((frame, index) => {
+      const step = demoStep(
+        scenario.label,
+        frame.title,
+        frame.text,
+        frame.invariant,
+        this.renderer(scenario, frame, index),
+      );
+      step.summary = `${scenario.label} · ${index + 1}/${scenario.frames.length} · ${frame.summary || frame.title}`;
+      return step;
+    });
+    this.lastSummary = `${scenario.label} · 共 ${steps.length} 步`;
+    return steps;
+  }
+}
+
+const CO_ENCODING_ADDRESS_ROWS = Object.freeze([
+  { addresses: 4, format: "OP | A1 | A2 | A3 | A4", memory: "4 次", note: "取指 + 读 A1 + 读 A2 + 写 A3；A4 只改 PC" },
+  { addresses: 3, format: "OP | A1 | A2 | A3", memory: "4 次", note: "取指 + 读 A1 + 读 A2 + 写 A3" },
+  { addresses: 2, format: "OP | A1 | A2", memory: "4 次", note: "取指 + 读 A1 + 读 A2 + 写 A1" },
+  { addresses: 1, format: "OP | A1", memory: "2 次", note: "取指 + 读 A1；结果留在 ACC" },
+  { addresses: 0, format: "OP", memory: "1 / 4 次", note: "无操作数：仅取指 1 次；内存栈运算：取指 + 读二写一" },
+]);
+
+const CO_ENCODING_MODEL = Object.freeze({
+  wordBits: 16,
+  fieldBits: 4,
+  branchCount: 16,
+  labels: Object.freeze(["三地址", "二地址", "一地址", "零地址"]),
+  operandFields: Object.freeze(["0101", "0110", "0111"]),
+});
+
+function coEncodingBits(value) {
+  return value.toString(2).padStart(CO_ENCODING_MODEL.fieldBits, "0");
+}
+
+function coEncodingGrouped(code) {
+  return code.match(/.{1,4}/g)?.join(" ") || "无前缀";
+}
+
+// 每层只展开上一层未分配的前缀，槽位、账本与译码共用同一份编码数据。
+function coEncodingBuildScenario(id, label, short, allocation, examples) {
+  const model = CO_ENCODING_MODEL;
+  let parents = [""];
+  const levels = allocation.map((used, index) => {
+    const codes = parents.flatMap((prefix) =>
+      Array.from({ length: model.branchCount }, (_, suffix) => prefix + coEncodingBits(suffix)));
+    if (used > codes.length) throw new Error("扩展操作码分配超出本层容量");
+    const assigned = codes.slice(0, used);
+    const reserved = codes.slice(used);
+    const level = Object.freeze({
+      index, label: model.labels[index], opcodeBits: (index + 1) * model.fieldBits,
+      addressCount: allocation.length - index - 1,
+      parents: Object.freeze([...parents]), codes: Object.freeze(codes),
+      assigned: Object.freeze(assigned), reserved: Object.freeze(reserved),
+      capacity: codes.length, used, nextCapacity: reserved.length * model.branchCount,
+    });
+    parents = reserved;
+    return level;
+  });
+  const opcodes = levels.flatMap((level) => level.assigned);
+  const unique = new Set(opcodes).size === opcodes.length;
+  const prefixFree = opcodes.every((code) => !opcodes.some((other) => other !== code && other.startsWith(code)));
+  const coveredWords = levels.reduce((sum, level) => sum + level.used * (2 ** (model.wordBits - level.opcodeBits)), 0);
+  if (!unique || !prefixFree || coveredWords !== 2 ** model.wordBits) {
+    throw new Error("扩展操作码存在重复、前缀冲突或容量缺口");
+  }
+  const samples = examples.map((opcode, index) => {
+    const level = levels[index];
+    if (!level.assigned.includes(opcode)) throw new Error("译码示例不属于对应操作码层");
+    return Object.freeze({
+      opcode, word: opcode + model.operandFields.slice(0, level.addressCount).join(""),
+      stopIndex: index, label: level.label,
+    });
+  });
+  const frames = levels.map((level) => {
+    const prefixCount = level.parents.length;
+    const remaining = level.reserved.length;
+    return Object.freeze({
+      kind: "allocate", levelIndex: level.index,
+      title: `${level.label}：用 ${level.used} 种，留 ${remaining} 个前缀`,
+      text: level.index === 0
+        ? "一条指令固定 16 位。三个地址各占 4 位，操作码只能先用最左侧的 4 位。"
+        : `上一层留下 ${prefixCount} 个前缀；每个前缀再接 4 位，就各有 16 种新组合。`,
+      invariant: remaining
+        ? `这 ${remaining} 个保留前缀还不是完整操作码；只有它们可以继续向后扩展。`
+        : "本层全部分配，16 位都属于操作码，不再含地址字段，也不再向后扩展。",
+    });
+  });
+  frames.push(Object.freeze({
+    kind: "decode", title: "CPU 译码：遇到保留前缀才继续检查",
+    text: "16 位指令已经取入 IR；这里分组检查操作码，不是分次访问主存。已分配就停止，保留才继续。",
+    invariant: "停止位置唯一，剩下的位才是地址字段；短操作码不会同时成为长操作码的开头。",
+  }));
+  return Object.freeze({
+    id, label, short, levels: Object.freeze(levels), samples: Object.freeze(samples),
+    frames: Object.freeze(frames),
+    audit: Object.freeze({ unique, prefixFree, coveredWords, opcodeCount: opcodes.length }),
+  });
+}
+
+const CO_ENCODING_SCENARIOS = Object.freeze({
+  address: {
+    id: "address",
+    label: "零至四地址",
+    short: "地址字段与访存",
+    frames: CO_ENCODING_ADDRESS_ROWS.map((row) => ({
+      title: `${row.addresses} 地址指令：${row.format}`,
+      text: `${row.note}。表中采用 PPT 口径，统计完成整条指令的总访存，包含 1 次取指。`,
+      invariant: row.addresses === 0
+        ? "零地址指令没有统一访存次数：无操作数指令仅取指；内存栈运算通常还要读两个操作数并写回结果。"
+        : `地址字段越少，隐含约定越多；本例总访存 ${row.memory}（含取指）。`,
+      focus: row.addresses,
+      summary: `${row.addresses} 地址 · ${row.memory}`,
+    })),
+  },
+  lengths: {
+    id: "lengths",
+    label: "三种字长",
+    short: "指令字 / 机器字 / 存储字",
+    frames: [
+      { title: "指令字长：一条指令占多少位", text: "本例指令为 16 位，字段尺完整表示一条机器指令。", invariant: "指令字长由操作码、寻址方式和地址码共同决定。", focus: "instruction" },
+      { title: "机器字长：CPU 一次处理多少位", text: "本例 CPU 机器字长为 32 位，寄存器和 ALU 的基本数据宽度均为 32 位。", invariant: "机器字长不等于指令字长，一条 16 位指令仍可在 32 位机器上执行。", focus: "machine" },
+      { title: "存储字长：一个存储单元保存多少位", text: "本例按字节编址，一个存储单元为 8 位，因此 16 位指令占连续两个单元。", invariant: "存储字长决定每个地址对应的数据宽度。", focus: "storage" },
+    ],
+  },
+  classic: coEncodingBuildScenario("classic", "经典 15/15/15/16", "每层留 1 个前缀，逐层扩展", [15, 15, 15, 16],
+    ["0010", "11110011", "111111110010", "1111111111110110"]),
+  comprehensive: coEncodingBuildScenario("comprehensive", "综合 15/12/62/32", "保留 1 → 4 → 2 个前缀", [15, 12, 62, 32],
+    ["0010", "11110011", "111111010010", "1111111111100110"]),
+});
+
+function coEncodingLiveRuler(level, sample) {
+  const model = CO_ENCODING_MODEL;
+  const groups = sample.word.match(/.{4}/g);
+  const opcodeGroups = groups.slice(0, level.index + 1);
+  const addresses = groups.slice(level.index + 1);
+  return `<div class="co-encoding-live-ruler">
+    <div class="co-encoding-ruler-caption"><strong>${level.label}指令示例 · 对应下方蓝框编码</strong><span>${level.opcodeBits} 位 OP + ${level.addressCount} × 4 位地址 = 16 位</span></div>
+    <div class="co-encoding-bit-numbers">${Array.from({ length: model.wordBits }, (_, index) => `<span>${model.wordBits - index - 1}</span>`).join("")}</div>
+    <div class="co-encoding-word">
+      <span style="--bits:${level.opcodeBits}"><strong class="co-encoding-op-groups">${opcodeGroups.map((bits, index) => `<i class="${index === level.index ? "is-new" : ""}">${bits}</i>`).join("")}</strong><small>OP · ${level.opcodeBits} 位${level.index ? "（亮色为本次扩展的 4 位）" : ""}</small></span>
+      ${addresses.map((bits, index) => `<span style="--bits:${model.fieldBits}"><strong>${bits}</strong><small>A${index + 1} · 4 位地址</small></span>`).join("")}
+    </div>
+  </div>`;
+}
+
+function coEncodingSlots(level, exampleOpcode) {
+  const assigned = new Set(level.assigned);
+  return `<div class="co-encoding-slots" data-groups="${level.parents.length}" tabindex="0" role="group" aria-label="编码槽，窄屏可横向滚动">${level.parents.map((prefix) => {
+    const codes = Array.from({ length: CO_ENCODING_MODEL.branchCount }, (_, suffix) => prefix + coEncodingBits(suffix));
+    const used = codes.filter((code) => assigned.has(code)).length;
+    return `<div class="co-encoding-slot-group">
+      <header><code>${prefix ? `固定前缀 ${coEncodingGrouped(prefix)}` : "最左侧 4 位 · 无需前缀"}</code><strong>已用 ${used} / 保留 ${codes.length - used}</strong></header>
+      <div class="co-encoding-slot-row">${codes.map((code, suffix) => {
+        const isUsed = assigned.has(code);
+        const state = isUsed ? "已用" : "保留";
+        const isExample = code === exampleOpcode;
+        return `<span class="co-encoding-slot ${isUsed ? "is-used" : "is-reserved"} ${isExample ? "is-example" : ""}" aria-label="${coEncodingGrouped(code)}，${state}${isExample ? "，指令示例" : ""}"><code>${coEncodingBits(suffix)}</code><small>${isExample ? "示例" : state}</small></span>`;
+      }).join("")}</div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function coEncodingAllocation(scenario, frame) {
+  const level = scenario.levels[frame.levelIndex];
+  const reservedCount = level.reserved.length;
+  const formation = level.index ? `${level.parents.length} × 16 = ${level.capacity}` : "2⁴ = 16";
+  return `${coEncodingLiveRuler(level, scenario.samples[frame.levelIndex])}
+    <div class="co-encoding-allocation-layout">
+      <section class="co-encoding-space" aria-label="本层操作码分配">
+        <header><h4>${level.label}操作码的分配</h4><p>固定前缀 + 格内 4 位 = 本层编码；一格一种组合。</p></header>
+        <div class="co-encoding-parent-strip">${level.index
+          ? `${level.parents.map((prefix) => `<code>${coEncodingGrouped(prefix)}</code>`).join("")}<span>↓ 每个保留前缀接上 0000～1111</span>`
+          : "<span>从最左侧开始：4 位共有 16 种组合，先分配三地址操作码。</span>"}</div>
+        ${coEncodingSlots(level, scenario.samples[frame.levelIndex].opcode)}
+        ${level.parents.length <= 2 ? `<div class="co-encoding-boundary"><h4>${reservedCount ? "边界对照：什么时候停止识别？" : "全部分配：读满 16 位即可停止"}</h4>
+          <div class="is-used"><code>${coEncodingGrouped(level.assigned.at(-1))}</code><strong>已用 · 停止</strong><p>识别为${level.label}操作码${level.addressCount ? `，后面 ${level.addressCount * CO_ENCODING_MODEL.fieldBits} 位是地址字段。` : "，后面没有地址字段。"}</p></div>
+          ${reservedCount ? `<div class="is-reserved"><code>${coEncodingGrouped(level.reserved[0])}</code><strong>保留 · 继续</strong><p>不能作为${level.label}操作码，需检查下一组 4 位。</p></div>` : ""}
+        </div>` : ""}
+        <footer class="co-encoding-legend">${level.parents.length > 2
+          ? `<span class="is-used"><code>${coEncodingGrouped(level.assigned.at(-1))}</code> 已用 · 停止</span><span class="is-reserved"><code>${coEncodingGrouped(level.reserved[0])}</code> 保留 · 继续</span>`
+          : '<span class="is-used">已用：到这里就是操作码</span><span class="is-reserved">保留：把下一组 4 位纳入判断</span>'}</footer>
+      </section>
+      <aside class="co-encoding-math" aria-label="当前分配算式">
+        <h4>本拍算式</h4>
+        <dl><div><dt>本层可用</dt><dd>${formation}</dd></div><div><dt>分配给${level.label}</dt><dd>${level.used} 种</dd></div><div><dt>保留前缀</dt><dd>${level.capacity} − ${level.used} = ${reservedCount}</dd></div></dl>
+        <div class="co-encoding-next"><h4>${reservedCount ? `下一层 · ${scenario.levels[level.index + 1].label}` : "没有下一层"}</h4><strong>${reservedCount ? `${reservedCount} × 16 = ${level.nextCapacity}` : "0 个保留前缀"}</strong><p>${reservedCount ? "每个保留前缀多接 4 位，各展开 16 种组合。" : "操作码已经占满 16 位，剩余编码空间为 0。"}</p></div>
+        <p class="co-encoding-rule">${level.index ? "指令总长没有变；地址字段少一个，操作码就多 4 位。" : "保留不等于浪费：它是更长操作码的入口。"}</p>
+      </aside>
+    </div>`;
+}
+
+function coEncodingDecode(scenario) {
+  const rows = scenario.samples.map((sample) => {
+    const chunks = sample.word.match(/.{4}/g);
+    // 使用已分配集合实际译码，而不是根据示例名称硬编码停止位置。
+    const stopIndex = scenario.levels.findIndex((level) => level.assigned.includes(sample.word.slice(0, level.opcodeBits)));
+    return `<div class="co-encoding-decode-row">
+      <div class="co-encoding-sample"><code>${chunks.map((chunk, index) => `<span class="${index > stopIndex ? "is-data" : "is-op"}">${chunk}</span>`).join("")}</code><small>蓝色 OP · 灰色地址字段</small></div>
+      <div class="co-encoding-decode-path">${scenario.levels.map((level, index) => {
+        const state = index < stopIndex ? "is-pass" : index === stopIndex ? "is-stop" : "is-data";
+        const meaning = index < stopIndex ? "保留 → 继续" : index === stopIndex ? "已分配 · 停止" : `地址字段 A${index - stopIndex}`;
+        return `<span class="${state}"><code>${index <= stopIndex ? coEncodingGrouped(sample.word.slice(0, level.opcodeBits)) : chunks[index]}</code><small>${meaning}</small></span>`;
+      }).join("")}</div>
+      <strong>${sample.label}<small>OP ${scenario.levels[stopIndex].opcodeBits} 位</small></strong>
+    </div>`;
+  }).join("");
+  return `<section class="co-encoding-decoder" tabindex="0" aria-label="四条指令的译码路径">
+    <header><strong>IR 中的指令（二进制）</strong><div><span>检查前 4 位</span><span>检查前 8 位</span><span>检查前 12 位</span><span>检查前 16 位</span></div><strong>识别结果</strong></header>
+    ${rows}
+  </section><div class="co-encoding-proof"><strong>已分配的短码，不再成为更长操作码的前缀</strong><p>${scenario.audit.opcodeCount} 种操作码覆盖全部 ${scenario.audit.coveredWords.toLocaleString("en-US")} 种 16 位机器字组合（含地址位）。这是 PPT 的一种可行分配，并非唯一方案。</p></div>`;
+}
+
+function coEncodingExpansionVisual(scenario, frame, frameIndex) {
+  const stages = [...CO_ENCODING_MODEL.labels, "译码验证"];
+  const allocated = scenario.levels.filter((level) => level.index <= frameIndex);
+  const count = allocated.reduce((sum, level) => sum + level.used, 0);
+  return `<article class="co-encoding-demo">
+    <header class="co-encoding-heading"><div><h2>${escapeHtml(scenario.label)}</h2><p>16 位指令 · 每个地址字段 4 位</p></div>
+      <ol class="co-encoding-stages">${stages.map((label, index) => `<li class="${index === frameIndex ? "is-active" : index < frameIndex ? "is-done" : ""}" aria-current="${index === frameIndex ? "step" : "false"}"><span>${index + 1}</span><strong>${label}</strong></li>`).join("")}</ol>
+    </header>
+    <section class="co-encoding-workspace ${frame.kind === "decode" ? "is-decoding" : ""}">
+      <div class="co-encoding-explanation"><h3>${escapeHtml(frame.title)}</h3><p>${escapeHtml(frame.text)}</p></div>
+      ${frame.kind === "decode" ? coEncodingDecode(scenario) : coEncodingAllocation(scenario, frame)}
+    </section>
+    <footer class="co-encoding-summary"><strong>${escapeHtml(frame.invariant)}</strong><p>已分配操作码 ${count} 种 · ${scenario.levels.map((level) => level.index <= frameIndex ? level.used : "待分配").join(" / ")}</p></footer>
+  </article>`;
+}
+
+function coEncodingVisual(scenario, frame, frameIndex) {
+  if (scenario.levels) return coEncodingExpansionVisual(scenario, frame, frameIndex);
+  let body = "";
+  let facts = [];
+  if (scenario.id === "address") {
+    body = `<div class="co-encoding-concept-format"><strong>${frame.focus} 地址指令</strong><code>${escapeHtml(frame.title.split("：")[1])}</code><span>只比较字段的数量与职责，不限定指令字长</span></div><section class="co-encoding-address-table"><header><span>地址数</span><span>典型格式</span><span>总访存（含取指）</span><span>访存构成 / 隐含信息</span></header>${CO_ENCODING_ADDRESS_ROWS.map((row) => `<div class="${row.addresses === frame.focus ? "is-active" : ""}"><strong>${row.addresses} 地址</strong><code>${escapeHtml(row.format)}</code><b>${row.memory}</b><small>${escapeHtml(row.note)}</small></div>`).join("")}</section>`;
+    facts = [["当前格式", frame.title.split("：")[1]], ["统计口径", "完成整条指令，包含取指"], ["关键变化", "地址少 → 隐含约定多"]];
+  } else if (scenario.id === "lengths") {
+    const items = [
+      ["instruction", "指令字长", "16 bit", "一条指令", "OP + 地址码"],
+      ["machine", "机器字长", "32 bit", "CPU 一次处理", "寄存器 / ALU"],
+      ["storage", "存储字长", "8 bit", "一个编址单元", "按字节编址"],
+    ];
+    body = `<section class="co-word-lengths">${items.map(([id, label, value, unit, note]) => `<article class="${frame.focus === id ? "is-active" : ""}"><span>${label}</span><strong>${value}</strong><small>${unit}</small><em>${note}</em></article>`).join("")}</section><div class="co-word-length-relation"><strong>一条 16 位指令</strong><span>占</span><strong>2 个 8 位存储单元</strong><span>由</span><strong>32 位 CPU 执行</strong></div>`;
+    facts = [["不要混同", "三种字长描述三个问题"], ["本例", "16 / 32 / 8 bit"], ["编址", "地址每次跨 1 字节"]];
+  }
+  return coInstructionVisual({ kicker: scenario.id === "address" ? "地址数量概念模型" : "三种字长教学模型", title: scenario.label, subtitle: scenario.short, process: scenario.frames.map((item) => item.title), activeIndex: frameIndex, body, facts });
+}
+
+class CoInstructionEncodingLab extends CoInstructionScenarioLab {
+  constructor() { super("扩展操作码 · 从三地址开始", CO_ENCODING_SCENARIOS, "classic", coEncodingVisual); }
+}
+
+const CO_PC_PROGRAM = Object.freeze([
+  [0, "LDA 1000"], [1, "ADD 1001"], [2, "DEC 1200"], [3, "JMP 7"],
+  [4, "LDA 2000"], [5, "SUB 2001"], [6, "INC"], [7, "LDA 1100"],
+]);
+
+const CO_PC_SCENARIOS = Object.freeze({
+  word: {
+    id: "word", label: "按字编址", short: "固定 16 位 · PC+1",
+    frames: [
+      { title: "PC=0，指出第 0 个指令字", text: "地址 0 对应一个完整的 16 位指令字，取出 LDA 1000。", invariant: "按字编址：每个地址就是一个完整指令字。", pc: 0, next: 1, length: "1 个指令字", current: 0 },
+      { title: "取指后 PC=1", text: "PC 加 1，指向第 1 个指令字 ADD 1001。", invariant: "顺序下一地址 = 当前 PC + 1。", pc: 1, next: 2, length: "1 个指令字", current: 1 },
+      { title: "继续顺序执行到 DEC", text: "ADD 取出后 PC 再加 1，下一条位于地址 2。", invariant: "这里的 +1 不是加 1 字节，而是跨过 1 个指令字。", pc: 2, next: 3, length: "1 个指令字", current: 2 },
+    ],
+  },
+  byte: {
+    id: "byte", label: "按字节编址", short: "固定 16 位 · PC+2",
+    frames: [
+      { title: "PC=0，读取地址 0 和 1 两个字节", text: "一条 16 位指令由两个连续的 8 位存储单元组成。", invariant: "按字节编址：16 bit = 2 byte。", pc: 0, next: 2, length: "2 字节", current: 0 },
+      { title: "取指后 PC=2", text: "PC 跨过两个字节，指向下一条 16 位指令。", invariant: "固定 16 位指令的顺序下一地址 = PC + 2。", pc: 2, next: 4, length: "2 字节", current: 1 },
+      { title: "下一条仍跨 2 字节", text: "每条指令长度固定，因此加法器每次都给 PC 加 2。", invariant: "固定长度使下一地址计算简单。", pc: 4, next: 6, length: "2 字节", current: 2 },
+    ],
+  },
+  variable: {
+    id: "variable", label: "变长指令", short: "译码后 PC+n",
+    frames: [
+      { title: "先读首字节判断长度", text: "译码器从首字节得知 LDA 需要 2 字节。", invariant: "变长指令必须先确定当前指令长度 n。", pc: 0, next: 2, length: "n=2 字节", current: 0 },
+      { title: "ADD 带较长地址字段，共 4 字节", text: "CPU 继续取完整条指令，然后把 PC 从 2 更新为 6。", invariant: "顺序下一地址 = 当前地址 + 当前指令长度 n。", pc: 2, next: 6, length: "n=4 字节", current: 2 },
+      { title: "短指令 INC 只有 1 字节", text: "长度不是全局常量；每次译码后得到新的 n。", invariant: "PC+n 中的 n 由当前指令决定。", pc: 6, next: 7, length: "n=1 字节", current: 6 },
+    ],
+  },
+  jump: {
+    id: "jump", label: "显式转移", short: "JMP 7 覆盖顺序地址",
+    frames: [
+      { title: "PC=3，取出 JMP 7", text: "取指阶段仍按顺序先计算下一地址 4。", invariant: "取指和执行是两个时刻；取指时先形成顺序地址。", pc: 3, next: 4, sequentialFormula: "3 + 1 = 4", length: "1 个指令字", current: 3, source: "顺序 +1" },
+      { title: "译码得到转移目标 7", text: "控制器识别 JMP，并把指令地址码 7 送到下一地址选择器。", invariant: "目标 7 是第 7 个指令字，不是数据 7。", pc: 4, next: 7, sequentialFormula: "已形成候选 4", length: "目标地址 7", current: 3, source: "JMP 目标" },
+      { title: "执行 JMP：PC←7", text: "选择器放弃顺序地址 4，PC 改写为 7。", invariant: "显式转移覆盖已经计算出的顺序地址。", pc: 7, next: 7, sequentialFormula: "候选 4（已放弃）", length: "跳转完成", current: 7, source: "JMP 目标" },
+    ],
+  },
+});
+
+function coPcVisual(scenario, frame, frameIndex) {
+  const program = scenario.id === "variable"
+    ? [[0, "LDA 1000"], [2, "ADD 1001"], [6, "INC"], [7, "JMP 12"]].map(([address, instruction]) => [`${address}（第 ${address} 字节）`, instruction, address === frame.current ? "当前" : ""])
+    : scenario.id === "byte"
+      ? CO_PC_PROGRAM.map(([address, instruction], index) => [`${index * 2}（第 ${index * 2} 字节）`, instruction, index === frame.current ? "当前" : ""])
+      : CO_PC_PROGRAM.map(([address, instruction]) => [`${address}（第 ${address} 个指令字）`, instruction, address === frame.current ? "当前" : ""]);
+  const body = `<section class="co-pc-layout">
+    <div class="co-pc-register"><span>程序计数器</span><strong>PC = ${frame.pc}</strong><small>${scenario.id === "word" || scenario.id === "jump" ? `第 ${frame.pc} 个指令字` : `第 ${frame.pc} 个字节`}</small></div>
+    ${coInstructionArrow("地址总线")}
+    ${coInstructionMemory(program.map(([address, value, note]) => [address, value, note]), program.filter((row) => row[2]).map((row) => row[0]))}
+    <div class="co-pc-next"><span>下一地址选择器</span><div><code>顺序地址</code><strong>${frame.sequentialFormula || `${frame.pc} + ${scenario.id === "word" ? 1 : frame.next - frame.pc} = ${frame.next}`}</strong></div><div class="${scenario.id === "jump" && frameIndex > 0 ? "is-active" : ""}"><code>转移目标</code><strong>${scenario.id === "jump" ? "7" : "无"}</strong></div><b>输出 → ${frame.next}</b></div>
+  </section>`;
+  return coInstructionVisual({ kicker: "指令寻址", title: scenario.label, subtitle: scenario.short, process: scenario.frames.map((item) => item.title), activeIndex: frameIndex, body, facts: [["当前 PC", String(frame.pc)], ["当前长度", frame.length], ["下一地址", String(frame.next)], ["选择来源", frame.source || "顺序地址"]] });
+}
+
+class CoInstructionPcLab extends CoInstructionScenarioLab {
+  constructor() { super("按字编址 · 等待取指", CO_PC_SCENARIOS, "word", coPcVisual); }
+}
+
+const CO_ADDRESSING_SHARED_MEMORY = Object.freeze([
+  [7, "3", "直接寻址的操作数"],
+  [8, "9", "间接寻址保存的地址"],
+  [9, "3", "间接寻址的操作数"],
+]);
+
+const CO_ADDRESSING_ARRAY = Object.freeze([2, 3, 1, 4, 2, 5, 1, 3, 2, 4]);
+
+const CO_ADDRESSING_SCENARIOS = Object.freeze({
+  direct: {
+    id: "direct", group: "原理教学 · 基础", label: "直接寻址", short: "A=7 → M[7]=3",
+    frames: [
+      { title: "识别指令 LOAD 7", text: "地址字段 A=7，寻址特征说明采用直接寻址。", invariant: "形式地址来自指令，但它还不是操作数。", mode: "直接", instruction: "LOAD 7", a: 7, ea: "待定", operand: "待定", visits: 0, active: "instruction", activeMemory: [] },
+      { title: "形成有效地址 EA=A=7", text: "直接寻址不再查指针，形式地址本身就是有效地址。", invariant: "EA=A=7。", mode: "直接", instruction: "LOAD 7", a: 7, ea: 7, operand: "待取", visits: 0, active: "ea", activeMemory: [] },
+      { title: "访问 M[7]，得到操作数 3", text: "沿地址 7 访问主存一次，把内容 3 送入 ACC。", invariant: "直接寻址执行阶段访存 1 次。", mode: "直接", instruction: "LOAD 7", a: 7, ea: 7, operand: 3, visits: 1, active: "memory", activeMemory: [7] },
+    ],
+  },
+  indirect: {
+    id: "indirect", group: "原理教学 · 基础", label: "间接寻址", short: "A=8 → M[8]=9 → M[9]=3",
+    frames: [
+      { title: "识别指令 LOAD @8", text: "符号 @ 表示地址 8 中存放的仍是一个地址。", invariant: "间接寻址要沿主存多找一层。", mode: "间接", instruction: "LOAD @8", a: 8, ea: "待定", operand: "待定", visits: 0, active: "instruction", activeMemory: [] },
+      { title: "第一次访存：M[8]=9", text: "读出数字 9，并把 9 解释为真正的有效地址 EA。", invariant: "第一次访存只得到 EA，没有得到最终操作数。", mode: "间接", instruction: "LOAD @8", a: 8, ea: 9, operand: "待取", visits: 1, active: "pointer", activeMemory: [8] },
+      { title: "第二次访存：M[9]=3", text: "沿 EA=9 再访问主存，最终得到操作数 3。", invariant: "一次间接寻址执行阶段共访存 2 次。", mode: "间接", instruction: "LOAD @8", a: 8, ea: 9, operand: 3, visits: 2, active: "memory", activeMemory: [9] },
+    ],
+  },
+  immediate: {
+    id: "immediate", group: "原理教学 · 基础", label: "立即寻址", short: "LOAD #3 · 数字就在指令中",
+    frames: [
+      { title: "识别指令 LOAD #3", text: "# 表示立即数，数字 3 是指令的一部分。", invariant: "3 是数据，不是主存地址。", mode: "立即", instruction: "LOAD #3", literal: 3, acc: "待写入", a: "#3", ea: "无", operand: 3, visits: 0, active: "instruction" },
+      { title: "译码器取出立即数 3", text: "CPU 从指令寄存器的数据字段直接取得 3。", invariant: "立即寻址不形成 EA。", mode: "立即", instruction: "LOAD #3", literal: 3, acc: "待写入", a: "#3", ea: "无", operand: 3, visits: 0, active: "literal" },
+      { title: "立即数写入 ACC", text: "内部数据通路把 3 写入 ACC，全程不读取数据主存。", invariant: "立即寻址执行阶段访存 0 次。", mode: "立即", instruction: "LOAD #3", literal: 3, acc: 3, a: "#3", ea: "无", operand: 3, visits: 0, active: "acc" },
+    ],
+  },
+  register: {
+    id: "register", group: "原理教学 · 基础", label: "寄存器寻址", short: "LOAD R1 · 操作数在 CPU 内",
+    frames: [
+      { title: "识别指令 LOAD R1", text: "地址字段不表示主存地址，而是寄存器编号 R1。", invariant: "地址码负责选择寄存器组中的一个寄存器。", mode: "寄存器", instruction: "LOAD R1", selected: "待选择", acc: "待写入", a: "R1", ea: "无需主存地址", operand: "待取", visits: 0, active: "instruction" },
+      { title: "寄存器译码器选中 R1", text: "四个寄存器中只有 R1 的读门打开，读出 R1=3。", invariant: "教材常写 EA=R1，含义是选中 R1，不是访问主存地址 1。", mode: "寄存器", instruction: "LOAD R1", selected: "R1", acc: "待写入", a: "R1", ea: "无需主存地址", operand: 3, visits: 0, active: "register" },
+      { title: "R1 的内容写入 ACC", text: "操作数 3 沿 CPU 内部总线进入 ACC。", invariant: "寄存器寻址执行阶段访存 0 次。", mode: "寄存器", instruction: "LOAD R1", selected: "R1", acc: 3, a: "R1", ea: "无需主存地址", operand: 3, visits: 0, active: "acc" },
+    ],
+  },
+  registerIndirect: {
+    id: "registerIndirect", group: "原理教学 · 基础", label: "寄存器间接", short: "LOAD (R1) · R1=9 → M[9]=3",
+    frames: [
+      { title: "识别指令 LOAD (R1)", text: "括号表示 R1 保存的是主存地址，而不是最终操作数。", invariant: "先读寄存器，再访问主存。", mode: "寄存器间接", instruction: "LOAD (R1)", a: "R1", ea: "待定", operand: "待取", visits: 0, active: "instruction", activeMemory: [] },
+      { title: "读取 R1=9，形成 EA=9", text: "寄存器内容 9 被送入地址总线。", invariant: "读取 R1 不计主存访问。", mode: "寄存器间接", instruction: "LOAD (R1)", a: "R1", ea: 9, operand: "待取", visits: 0, active: "register", activeMemory: [] },
+      { title: "访问 M[9]=3", text: "沿地址 9 读取主存，得到最终操作数 3。", invariant: "寄存器间接执行阶段访存 1 次。", mode: "寄存器间接", instruction: "LOAD (R1)", a: "R1", ea: 9, operand: 3, visits: 1, active: "memory", activeMemory: [9] },
+    ],
+  },
+  base: {
+    id: "base", group: "原理教学 · 偏移", label: "基址寻址", short: "程序从 0 搬到 100，地址码仍为 5",
+    frames: [
+      { title: "程序原本从地址 0 开始", text: "变量 a 位于程序内部偏移 5，指令保存形式地址 A=5。", invariant: "A 描述程序内部相对位置。", mode: "基址", instruction: "LOAD 5(BR)", br: 0, a: 5, ea: 5, acc: "待取", relocated: false, visits: 0, active: "origin" },
+      { title: "操作系统把程序装入地址 100", text: "整段程序搬到 100～108，但指令中的 A=5 不需要修改。", invariant: "程序整体浮动，内部偏移保持不变。", mode: "基址", instruction: "LOAD 5(BR)", br: 0, a: 5, ea: "待定", acc: "待取", relocated: true, visits: 0, active: "relocate" },
+      { title: "操作系统设置 BR=100", text: "基址寄存器保存程序起始地址，由操作系统或管理程序确定。", invariant: "执行期间 BR 保持不变，A 随指令变化。", mode: "基址", instruction: "LOAD 5(BR)", br: 100, a: 5, ea: "待定", acc: "待取", relocated: true, visits: 0, active: "br" },
+      { title: "计算 EA=100+5=105", text: "地址生成单元把 BR 与形式地址 A 相加。", invariant: "EA=(BR)+A=105。", mode: "基址", instruction: "LOAD 5(BR)", br: 100, a: 5, ea: 105, acc: "待取", relocated: true, visits: 0, active: "ea" },
+      { title: "访问 M[105]，读出变量 a=2", text: "指令地址码仍是 5，却能访问搬迁后的变量。", invariant: "基址寻址便于程序重定位，执行阶段访存 1 次。", mode: "基址", instruction: "LOAD 5(BR)", br: 100, a: 5, ea: 105, acc: 2, relocated: true, visits: 1, active: "memory" },
+    ],
+  },
+  index: {
+    id: "index", group: "原理教学 · 偏移", label: "变址寻址", short: "数组首址 A=7，IX 沿 a[0]～a[9] 移动",
+    frames: [
+      { title: "固定数组首址 A=7", text: "形式地址始终保存数组开头，初始化 IX=0、ACC=0。", invariant: "变址寻址中 A 作为不变的基地址。", mode: "变址", instruction: "ADD 7(IX)", a: 7, ix: 0, ea: 7, acc: 0, visited: -1, visits: 0, active: "init", line: 0 },
+      { title: "IX=0，访问 a[0]", text: "EA=7+0=7，读出 a[0]=2，ACC 更新为 2。", invariant: "EA=A+(IX)。", mode: "变址", instruction: "ADD 7(IX)", a: 7, ix: 0, ea: 7, acc: 2, visited: 0, visits: 1, active: "array", line: 2 },
+      { title: "下一轮 IX=1，访问 a[1]", text: "IX=1 时再次执行同一条 ADD，EA=8，读出 a[1]=3，ACC=5。", invariant: "只改变 IX，就能让同一条指令选中下一个数组元素。", mode: "变址", instruction: "ADD 7(IX)", a: 7, ix: 1, ea: 8, acc: 5, visited: 1, visits: 1, active: "array", line: 2 },
+      { title: "折叠第 3～9 次数组访问", text: "IX 依次取 2～8，每轮都执行 ADD ACC,7(IX)；七轮结束后 ACC=23。", invariant: "本步折叠了七轮，每轮数据访存 1 次，A 始终为 7。", mode: "变址", instruction: "ADD 7(IX)", a: 7, ix: 8, ea: 15, acc: 23, visited: 8, visits: 7, active: "fold", line: 2 },
+      { title: "IX=9，访问最后一个元素", text: "EA=7+9=16，读出 a[9]=4，最终 ACC=27。", invariant: "同一条变址指令遍历了十个数组元素。", mode: "变址", instruction: "ADD 7(IX)", a: 7, ix: 9, ea: 16, acc: 27, visited: 9, visits: 1, active: "array", line: 2 },
+      { title: "IX=10，循环退出", text: "IX 已越过最后一个下标 9；十个元素全部处理完，保存最终和 27。", invariant: "IX=10 不再选择数组单元，变址寻址特别适合数组循环。", mode: "变址", instruction: "ADD 7(IX)", a: 7, ix: 10, ea: "—", acc: 27, visited: 10, visits: 0, active: "exit", line: 4 },
+    ],
+  },
+  relative: {
+    id: "relative", group: "原理教学 · 偏移", label: "相对寻址", short: "JLT LOOP：取指后 PC=104，位移 -4",
+    frames: [
+      { title: "取出地址 103 的条件转移", text: "指令 JLT -4 位于循环末尾；取指完成后 PC 已指向 104。", invariant: "相对寻址使用取指后的 PC。", mode: "相对", instruction: "JLT -4", blockStart: 100, branch: 103, pc: 104, a: -4, ea: "待定", relocated: false, visits: 0, active: "fetch" },
+      { title: "符号扩展位移 A=-4", text: "-4 使用补码保存在指令中，可以表示向前回跳。", invariant: "相对位移可正可负。", mode: "相对", instruction: "JLT -4", blockStart: 100, branch: 103, pc: 104, a: -4, ea: "待定", relocated: false, visits: 0, active: "offset" },
+      { title: "计算目标 EA=104-4=100", text: "IX<10 时 JLT 条件成立，PC 被目标地址 100 覆盖。", invariant: "EA=(PC)+A=100。", mode: "相对", instruction: "JLT -4", blockStart: 100, branch: 103, pc: 100, a: -4, ea: 100, relocated: false, visits: 0, active: "branch" },
+      { title: "循环整体搬到地址 300", text: "同一条 JLT -4 现在位于 303；取指后 PC=304，仍回跳到 300。", invariant: "304-4=300，代码浮动后位移不变。", mode: "相对", instruction: "JLT -4", blockStart: 300, branch: 303, pc: 304, a: -4, ea: 300, relocated: true, visits: 0, active: "relocate" },
+    ],
+  },
+  stack: {
+    id: "stack", group: "原理教学 · 隐含", label: "堆栈寻址", short: "0001、1001 → POP → ADD → PUSH 1010",
+    frames: [
+      { title: "SP=102，栈顶保存 0001", text: "地址 102 保存 0001，地址 103 保存较早压入的 1001。", invariant: "栈向低地址增长，SP 始终指向当前栈顶。", mode: "内存堆栈", visits: 0, cumulativeVisits: 0, sp: 102, stack: ["1001", "0001"], slots: { 103: ["1001", "valid"], 102: ["0001", "valid"] }, acc: "—", x: "—" },
+      { title: "POP：M[102] 的 0001 → ACC", text: "先读取 SP 指向的 0001，再执行 SP←SP+1=103。", invariant: "POP 后原单元内容可能仍在，但已不属于逻辑栈。", mode: "内存堆栈", visits: 1, cumulativeVisits: 1, sp: 103, stack: ["1001"], slots: { 103: ["1001", "valid"], 102: ["0001", "stale"] }, acc: "0001", x: "—" },
+      { title: "POP：M[103] 的 1001 → X", text: "再次读取栈顶，然后 SP←104，逻辑栈变为空。", invariant: "地址槽没有搬动；变化的是 SP 和单元是否仍有效。", mode: "内存堆栈", visits: 1, cumulativeVisits: 2, sp: 104, stack: [], slots: { 103: ["1001", "stale"], 102: ["0001", "stale"] }, acc: "0001", x: "1001" },
+      { title: "ADD：ACC+X=1010", text: "按 4 位无符号数解释，二进制 1+9 得到 10，即 1010。", invariant: "运算在 CPU 内部完成，本步不访问主存。", mode: "内存堆栈", visits: 0, cumulativeVisits: 2, sp: 104, stack: [], slots: { 103: ["1001", "stale"], 102: ["0001", "stale"] }, acc: "1010", x: "1001" },
+      { title: "PUSH：SP←103，再写入 1010", text: "先把 SP 减 1，再把结果写到 M[103]，它重新成为栈顶。", invariant: "PUSH 只写新栈顶；完整序列累计 3 次数据访存。", mode: "内存堆栈", visits: 1, cumulativeVisits: 3, sp: 103, stack: ["1010"], slots: { 103: ["1010", "valid"], 102: ["0001", "stale"] }, acc: "1010", x: "1001" },
+    ],
+  },
+  x86: {
+    id: "x86", group: "真实架构 · 综合", label: "x86 寄存器协同", short: "EIP 取指，EBX/ECX 生成地址，EAX 接收数据",
+    frames: [
+      { title: "EIP 指向当前机器指令", text: "在 32 位 x86 中，EIP 就是程序计数器，当前指向 0x00401000。", invariant: "EIP 管指令地址，不直接保存数据地址。", mode: "x86", active: "eip", eip: "0x00401000（当前指令）", ir: "待取指", decoded: false, ea: "待计算", eax: "?", visits: 0 },
+      { title: "取出 4 字节机器码", text: "指令 Cache 返回 8B 44 8B 08；取指后 EIP 前进 4 字节。", invariant: "下一条指令地址为 0x00401004。", mode: "x86", active: "fetch", eip: "0x00401004（下一条）", ir: "8B 44 8B 08", decoded: false, ea: "待计算", eax: "?", visits: 0 },
+      { title: "译码 MOV 与各地址成分", text: "目的为 EAX；数据地址由 EBX、ECX、比例 4 和位移 8 共同形成。", invariant: "EAX 是目的寄存器，不参与本次地址计算。", mode: "x86", active: "decode", eip: "0x00401004（下一条）", ir: "8B 44 8B 08", decoded: true, ea: "待计算", eax: "?", visits: 0 },
+      { title: "寄存器组读出 EBX 与 ECX", text: "两个读端口同时给出 EBX=1000₁₀、ECX=3。", invariant: "EBX 提供基址，ECX 提供数组下标；这里的 1000 明确是十进制。", mode: "x86", active: "registers", eip: "0x00401004（下一条）", ir: "8B 44 8B 08", decoded: true, ea: "待计算", eax: "?", visits: 0 },
+      { title: "AGU 计算 EA=1000+3×4+8", text: "地址生成单元完成比例乘法和加法，得到数据地址 1020。", invariant: "EA=1020，即十六进制 0x000003FC。", mode: "x86", active: "agu", eip: "0x00401004（下一条）", ir: "8B 44 8B 08", decoded: true, ea: "1020（0x000003FC）", eax: "?", visits: 0 },
+      { title: "数据 Cache 读取连续 4 字节", text: "EA 送入数据 Cache；本例命中，从 0x3FC～0x3FF 读取 2A 00 00 00。", invariant: "这是 1 次架构级数据读请求；是否访问 DRAM 取决于 Cache 是否命中。", mode: "x86", active: "memory", eip: "0x00401004（下一条）", ir: "8B 44 8B 08", decoded: true, ea: "1020（0x000003FC）", eax: "?", visits: 1 },
+      { title: "写回目的寄存器 EAX=42", text: "返回数据经写回端口进入 EAX，源主存内容保持不变。", invariant: "MOV 完成后 EIP 已经指向下一条指令。", mode: "x86", active: "eax", eip: "0x00401004（下一条）", ir: "8B 44 8B 08", decoded: true, ea: "1020（0x000003FC）", eax: 42, visits: 1 },
+    ],
+  },
+});
+
+function coAddressActive(frame, ...states) {
+  return states.includes(frame.active) ? "is-active" : "";
+}
+
+function coAddressUnit(label, value, note, active = false, extraClass = "") {
+  return `<div class="co-address-unit ${active ? "is-active" : ""} ${extraClass}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`;
+}
+
+function coAddressLessonHeader(model, purpose, typical) {
+  return `<header class="co-address-purpose"><div><span>${escapeHtml(model)}</span><strong>${escapeHtml(purpose)}</strong></div><p><b>典型用途</b>${escapeHtml(typical)}</p></header>`;
+}
+
+function coAddressInstructionCard(instruction, addressLabel, addressValue, activeField) {
+  return `<div class="co-address-instruction-card ${activeField === "instruction" ? "is-active" : ""}"><span>指令寄存器 IR</span><div><strong>操作码</strong><code>${escapeHtml(instruction.split(" ")[0])}</code></div><div class="${activeField === "address" ? "is-active" : ""}"><strong>${escapeHtml(addressLabel)}</strong><code>${escapeHtml(addressValue)}</code></div><small>${escapeHtml(instruction)}</small></div>`;
+}
+
+function coAddressMemorySnapshot(activeMemory = []) {
+  return `<section class="co-address-memory-snapshot"><header><strong>固定主存快照</strong><small>同一地址始终只有一个内容</small></header>${coInstructionMemory(CO_ADDRESSING_SHARED_MEMORY, activeMemory, "本例用途")}</section>`;
+}
+
+function coAddressBasicVisual(scenario, frame) {
+  const isIndirect = scenario.id === "indirect";
+  const instruction = coAddressInstructionCard(frame.instruction, "形式地址 A", frame.a, frame.active === "instruction" ? "instruction" : "address");
+  const path = isIndirect
+    ? `${instruction}${coInstructionArrow("A=8", frame.active !== "instruction")}${coAddressUnit("第一次查主存", "M[8] = 9", "9 被解释为地址", frame.active === "pointer")}${coInstructionArrow("EA=9", frame.active === "memory")}${coAddressUnit("第二次查主存", frame.operand === 3 ? "M[9] = 3" : "M[9] = ?", "3 才是最终操作数", frame.active === "memory")}`
+    : `${instruction}${coInstructionArrow("EA=A", frame.active !== "instruction")}${coAddressUnit("有效地址 EA", frame.ea, "直接使用 A，不再查指针", frame.active === "ea")}${coInstructionArrow("读主存", frame.active === "memory")}${coAddressUnit("最终操作数", frame.operand === 3 ? "M[7] = 3" : "待读取", "地址 7 与数据 3 是两回事", frame.active === "memory")}`;
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · 按字编址", isIndirect ? "先取地址，再沿新地址取操作数" : "指令地址码直接给出操作数地址", isIndirect ? "指针、表项和返回地址" : "位置固定的全局数据")}
+    <div class="co-address-basic-layout"><div class="co-address-path">${path}</div>${coAddressMemorySnapshot(frame.activeMemory)}</div>
+  </section>`;
+}
+
+function coAddressImmediateVisual(frame) {
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · CPU 内部", "数字 3 就在指令中，不把 3 当地址", "常量、循环初值、掩码")}
+    <div class="co-address-immediate-layout">
+      ${coAddressInstructionCard(frame.instruction, "立即数字段", "#3", frame.active === "instruction" ? "instruction" : "address")}
+      ${coInstructionArrow("译码取数", frame.active !== "instruction")}
+      ${coAddressUnit("指令中的数据", "3", "通常按补码解释", frame.active === "literal", "is-literal")}
+      ${coInstructionArrow("CPU 内部总线", frame.active === "acc")}
+      ${coAddressUnit("累加器 ACC", frame.acc, "直接接收立即数", frame.active === "acc")}
+      <aside class="co-address-no-memory-seal"><strong>0 次数据访存</strong><span>不形成主存 EA，也不会读取 M[3]</span></aside>
+    </div>
+  </section>`;
+}
+
+function coAddressRegisterVisual(frame) {
+  const registers = [["R0", 8], ["R1", 3], ["R2", 5], ["R3", 1]];
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · CPU 内部", "地址字段选择寄存器，不选择主存单元", "临时变量和高频运算")}
+    <div class="co-address-register-layout">
+      ${coAddressInstructionCard(frame.instruction, "寄存器编号", "R1", frame.active === "instruction" ? "instruction" : "address")}
+      ${coInstructionArrow("寄存器译码", frame.active === "register")}
+      <section class="co-address-register-bank"><header><strong>通用寄存器组</strong><small>四选一</small></header>${registers.map(([name, value]) => `<div class="${name === "R1" && frame.active !== "instruction" ? "is-active" : ""}"><span>${name}</span><strong>${value}</strong>${name === "R1" ? "<small>← 被选中</small>" : ""}</div>`).join("")}</section>
+      ${coInstructionArrow("CPU 内部总线", frame.active === "acc")}
+      ${coAddressUnit("累加器 ACC", frame.acc, "无主存 EA", frame.active === "acc")}
+      <aside class="co-address-no-memory-seal"><strong>0 次数据访存</strong><span>R1=3 表示寄存器内容，不是 M[1] 或 M[3]</span></aside>
+    </div>
+  </section>`;
+}
+
+function coAddressRegisterIndirectVisual(frame) {
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · 寄存器保存指针", "先读 R1 得到地址 9，再访问 M[9]", "指针遍历与地址暂存")}
+    <div class="co-address-register-indirect-layout">
+      ${coAddressInstructionCard(frame.instruction, "寄存器编号", "R1", frame.active === "instruction" ? "instruction" : "address")}
+      ${coInstructionArrow("读寄存器", frame.active !== "instruction")}
+      ${coAddressUnit("R1 的内容", "9", "9 是有效地址 EA", frame.active === "register")}
+      ${coInstructionArrow("地址总线 EA=9", frame.active === "memory")}
+      <div class="co-address-memory-one ${frame.active === "memory" ? "is-active" : ""}"><span>主存地址 9</span><strong>内容 3</strong><small>最终操作数</small></div>
+      ${coInstructionArrow("数据总线", frame.active === "memory")}
+      ${coAddressUnit("ACC", frame.operand === 3 ? 3 : "待取", "只访问一次数据主存", frame.active === "memory")}
+    </div>
+  </section>`;
+}
+
+const CO_ADDRESSING_RELOCATION_PROGRAM = Object.freeze([
+  "LOAD 5(BR)", "MUL 6(BR)", "ADD 7(BR)", "STORE 8(BR)", "HALT", "a = 2", "b = 3", "c = 1", "y = 0",
+]);
+
+function coAddressProgramMap(start, activeAddress, title, active) {
+  return `<section class="co-address-program-map ${active ? "is-active" : ""}"><header><strong>${escapeHtml(title)}</strong><small>起始地址 ${start}</small></header>${CO_ADDRESSING_RELOCATION_PROGRAM.map((item, index) => {
+    const address = start + index;
+    return `<div class="${active && address === activeAddress ? "is-target" : ""}"><code>${address}</code><span>${escapeHtml(item)}</span><small>${index === 5 ? "偏移 A=5" : ""}</small></div>`;
+  }).join("")}</section>`;
+}
+
+function coAddressBaseVisual(frame) {
+  const originActive = frame.active === "origin";
+  const relocatedActive = !originActive;
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · 程序重定位", "程序整体搬家，指令里的内部偏移 A=5 不改", "多道程序装入与重定位")}
+    <div class="co-address-base-layout">
+      <div class="co-address-program-maps">${coAddressProgramMap(0, 5, "装入前 · 地址 0～8", originActive)}<div class="co-address-relocate-arrow"><span>整段搬移 +100</span><b>→</b><small>指令地址码仍为 5</small></div>${coAddressProgramMap(100, 105, "装入后 · 地址 100～108", relocatedActive)}</div>
+      <aside class="co-address-base-equation">
+        ${coAddressUnit("基址寄存器 BR", frame.br, "由操作系统设置，执行期间不变", frame.active === "br")}
+        <b>+</b>
+        ${coAddressUnit("指令形式地址 A", frame.a, "程序内部偏移", frame.active === "origin" || frame.active === "relocate")}
+        <b>=</b>
+        ${coAddressUnit("有效地址 EA", frame.ea, "BR + A", frame.active === "ea")}
+        ${coAddressUnit("目标数据", frame.acc === 2 ? "M[105] = 2" : "等待读取", "变量 a", frame.active === "memory", "is-result")}
+        <p><strong>真实架构对应</strong><code>mov eax, [ebx+5]</code><small>这里只说“EBX 承担基址角色”，不等同于教学机的 OS 专用 BR。</small></p>
+      </aside>
+    </div>
+  </section>`;
+}
+
+function coAddressIndexVisual(frame) {
+  const code = ["LOAD IX, #0", "LOAD ACC, #0", "LOOP: ADD ACC, 7(IX)", "INC IX", "CMP IX, #10", "JLT LOOP", "STORE ACC, 17"];
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · 按字编址", "A=7 固定为数组首址，IX 改变来选择元素", "数组遍历和循环程序")}
+    <div class="co-address-index-layout">
+      <div class="co-address-index-code">${coInstructionCode(code, [frame.line])}<p><strong>教学机语句</strong><code>ADD ACC, 7(IX)</code><span>每个数组元素占 1 个字，所以 IX 每次加 1。</span></p></div>
+      <div class="co-address-array-panel"><header><span>数组 a[0..9]</span><strong>A=7 始终不变</strong><small>IX 是移动游标</small></header><div class="co-address-array">${CO_ADDRESSING_ARRAY.map((value, index) => `<div class="${index < frame.visited ? "is-done" : index === frame.visited ? "is-active" : ""}"><small>a[${index}]</small><code>地址 ${7 + index}</code><strong>${value}</strong>${index < frame.visited ? `<em aria-label="已处理">✓</em>` : index === frame.visited ? `<i>IX=${frame.ix}</i>` : ""}</div>`).join("")}</div>
+        <div class="co-address-index-equation"><span><small>固定首址 A</small><strong>7</strong></span><b>+</b><span class="${coAddressActive(frame, "array", "fold")}"><small>变址寄存器 IX</small><strong>${frame.ix}</strong></span><b>=</b><span><small>EA</small><strong>${frame.ea}</strong></span><b>→</b><span><small>ACC</small><strong>${frame.acc}</strong></span></div>
+        <p class="co-address-real-note"><strong>真实 x86 数组</strong><code>add eax, [array+esi*4]</code><span>x86 按字节编址，32 位元素要用比例 4。</span></p>
+      </div>
+    </div>
+  </section>`;
+}
+
+function coAddressRelativeVisual(frame) {
+  const afterFetchPc = frame.branch + 1;
+  const rows = ["LOOP: BODY", "INC IX", "CMP IX, #10", "JLT -4", "NEXT: ..."];
+  const target = frame.ea === "待定" ? "待计算" : frame.ea;
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · 条件转移", "用取指后的 PC 加有符号位移，得到转移目标", "循环回跳与位置无关代码")}
+    <div class="co-address-relative-layout">
+      <section class="co-address-relative-code"><header><strong>循环代码</strong><small>${frame.relocated ? "整体搬到 300，位移仍为 -4" : "原位置 100～104"}</small></header><div class="co-address-relative-body"><div class="co-address-loop-edge" aria-label="条件成立时，从 JLT 行回跳到 LOOP 行"><strong>↑</strong><span>条件成立<br>JLT 回跳</span></div><div class="co-address-relative-rows">${rows.map((line, index) => {
+        const address = frame.blockStart + index;
+        const state = index === 3 ? "is-branch" : index === 0 && frame.ea !== "待定" ? "is-target" : "";
+        return `<div class="${state}"><code>${address}</code><strong>${escapeHtml(line)}</strong><small>${index === 3 ? "当前分支指令" : index === 0 ? "LOOP 目标" : ""}</small></div>`;
+      }).join("")}</div></div></section>
+      <aside class="co-address-relative-equation">
+        ${coAddressUnit("取指后 PC", afterFetchPc, "已经指向下一条指令", frame.active === "fetch")}
+        <b>+</b>
+        ${coAddressUnit("有符号位移 A", frame.a, "汇编器由 JLT LOOP 算出", frame.active === "offset")}
+        <b>=</b>
+        ${coAddressUnit("转移目标 EA", target, "条件成立时写回 PC", frame.active === "branch" || frame.active === "relocate")}
+        <p><strong>典型汇编语句</strong><code>JLT LOOP</code><span>CMP 得到 IX&lt;10 时回跳；汇编器把标号换成位移 -4。</span></p>
+        <div class="co-address-visit-callout"><strong>本例 0 次数据访存</strong><span>JLT 只改 PC。若相对寻址用于读取数据，形成 EA 后还需访存 1 次；教材表按这一一般情况统计。</span></div>
+      </aside>
+    </div>
+  </section>`;
+}
+
+function coAddressStackVisual(frame, frameIndex) {
+  const stackAddresses = [103, 102, 101, 100];
+  const stackActions = ["SP 指向栈顶", "POP", "POP", "ALU 加法", "PUSH"];
+  return `<section class="co-address-lesson">${coAddressLessonHeader("教学机 · 4 位无符号数", "SP 隐含给出操作数地址，零地址指令不用写 A", "表达式求值与临时结果保存")}
+    <div class="co-address-stack-layout"><div class="co-address-stack"><header><span>固定主存地址</span><strong>SP=${frame.sp}${frame.sp === 104 ? "（空栈）" : ""}</strong></header><span>高地址</span>${stackAddresses.map((address) => { const [value = "空闲", status = "empty"] = frame.slots[address] || []; return `<div class="${status === "valid" ? "is-used" : status === "stale" ? "is-stale" : ""} ${frame.sp === address ? "is-sp" : ""}"><small>M[${address}]</small><code>${value}</code><strong>${frame.sp === address ? "← SP（栈顶）" : status === "stale" ? "已弹出" : ""}</strong></div>`; }).join("")}<span>低地址 · PUSH 时 SP-1</span></div>${coInstructionArrow(stackActions[frameIndex])}${coInstructionRegisters({ ACC: frame.acc, X: frame.x }, [frameIndex === 1 || frameIndex >= 3 ? "ACC" : frameIndex === 2 ? "X" : ""])}<aside class="co-address-stack-sequence"><span class="${frameIndex >= 1 ? "is-done" : "is-active"}">POP 0001</span><span class="${frameIndex >= 2 ? "is-done" : frameIndex === 1 ? "is-active" : ""}">POP 1001</span><span class="${frameIndex >= 3 ? "is-done" : frameIndex === 2 ? "is-active" : ""}">ADD → 1010</span><span class="${frameIndex >= 4 ? "is-done" : frameIndex === 3 ? "is-active" : ""}">PUSH 1010</span></aside></div>
+  </section>`;
+}
+
+function coAddressX86Visual(frame) {
+  const order = ["eip", "fetch", "decode", "registers", "agu", "memory", "eax"];
+  const stage = order.indexOf(frame.active);
+  const reached = (name) => stage >= order.indexOf(name);
+  const bytes = [["OP", "8B"], ["ModR/M", "44"], ["SIB", "8B"], ["disp8", "08"]];
+  const dataBytes = [["0x3FC", "2A"], ["0x3FD", "00"], ["0x3FE", "00"], ["0x3FF", "00"]];
+  return `<section class="co-address-lesson co-address-x86">${coAddressLessonHeader("真实架构 · 32 位 x86 · 按字节编址", "EIP 管取指；EBX/ECX 生成数据地址；EAX 接收结果", "真实指令中多个寄存器与 Cache 的协同")}
+    <div class="co-address-x86-layout">
+      <div class="co-x86-instruction-strip"><code>mov eax, dword ptr [ebx+ecx*4+8]</code><span><b>EIP</b> 找到这条指令；方括号中的 <b>EBX、ECX、×4、+8</b> 才负责生成数据地址。</span></div>
+      <section class="co-x86-lane is-fetch"><header><span>① 指令通路</span><strong>EIP → 指令 Cache → 译码器</strong></header><div class="co-x86-flow">
+        ${coAddressUnit("EIP / PC", frame.eip, "只负责指令地址", frame.active === "eip")}${coInstructionArrow("取 4 字节", reached("fetch"))}
+        <div class="co-x86-byte-unit ${frame.active === "fetch" ? "is-active" : ""}"><span>指令 Cache</span><div>${bytes.map(([label, byte]) => `<code class="${reached("fetch") ? "is-visible" : ""}"><small>${label}</small>${reached("fetch") ? byte : "??"}</code>`).join("")}</div><small>地址 0x00401000～0x00401003，共 4 字节</small></div>
+        ${coInstructionArrow("译码", reached("decode"))}
+        <div class="co-x86-decode ${frame.active === "decode" ? "is-active" : ""}"><span>译码结果</span>${[["操作", "MOV"], ["目的", "EAX"], ["基址", "EBX"], ["下标", "ECX"], ["比例", "×4"], ["位移", "+8"]].map(([key, value]) => `<div><small>${key}</small><strong>${reached("decode") ? value : "—"}</strong></div>`).join("")}</div>
+      </div></section>
+      <div class="co-x86-control-bridge ${reached("decode") ? "is-active" : ""}"><span>译码结果</span><strong>↓ 选择 EBX、ECX，并指定目的 EAX</strong></div>
+      <section class="co-x86-lane is-data"><header><span>② 数据通路</span><strong>寄存器组 → AGU → 数据 Cache → EAX</strong></header><div class="co-x86-flow co-x86-data-flow">
+        <div class="co-x86-register-pair ${frame.active === "registers" ? "is-active" : ""}"><span>寄存器组 · 两个读端口</span><div><small>EBX 基址</small><strong>${reached("registers") ? "1000₁₀" : "—"}</strong><code>${reached("registers") ? "0x000003E8" : ""}</code></div><div><small>ECX 下标值</small><strong>${reached("registers") ? "3" : "—"}</strong><code>${reached("registers") ? "零基下标 3" : ""}</code></div></div>
+        ${coInstructionArrow("地址操作数", reached("agu"))}
+        ${coAddressUnit("地址生成单元 AGU", reached("agu") ? "1000 + 3×4 + 8" : "等待地址操作数", reached("agu") ? "EA=1020₁₀=0x000003FC" : "不使用 EIP", frame.active === "agu", "co-x86-agu")}
+        ${coInstructionArrow("EA", reached("memory"))}
+        <div class="co-x86-data-cache ${frame.active === "memory" ? "is-active" : ""}"><span>数据 Cache · dword ptr</span><div>${dataBytes.map(([address, value]) => `<code><small>${address}</small><strong>${reached("memory") ? value : "??"}</strong></code>`).join("")}</div><small>${reached("memory") ? "小端序：2A 00 00 00 = 42₁₀" : "连续读取 4 个字节"}</small></div>
+        ${coInstructionArrow("写回 32 bit", reached("eax"))}
+        ${coAddressUnit("目的寄存器 EAX", reached("eax") ? "42₁₀" : "?", reached("eax") ? "0x0000002A" : "等待数据", frame.active === "eax")}
+      </div></section>
+      <footer class="co-x86-boundary"><span><strong>EIP 不参加 EA 计算</strong>它已经在取指后前进到 0x00401004。</span><span><strong>1 次架构级数据读请求</strong>Cache 命中时不需要访问 DRAM。</span></footer>
+    </div>
+  </section>`;
+}
+
+function coAddressingFacts(scenario, frame) {
+  const visits = frame.visits ?? 0;
+  if (scenario.id === "stack") return [["模型", "教学机 · 内存栈"], ["当前栈顶", String(frame.stack.at(-1) ?? "空栈")], ["ACC / X", `${frame.acc} / ${frame.x}`], ["本步数据访存", `${visits} 次`], ["累计数据访存", `${frame.cumulativeVisits} 次（不含取指）`]];
+  if (scenario.id === "x86") return [["当前 EIP", frame.eip], ["机器指令", frame.ir], ["数据 EA", frame.ea], ["EAX", String(frame.eax)], ["数据读请求", `${visits} 次（不等于 DRAM 次数）`]];
+  if (scenario.id === "base") return [["固定偏移 A", "5"], ["基址 BR", String(frame.br)], ["有效地址 EA", String(frame.ea)], ["读取结果", String(frame.acc)], ["本步数据访存", `${visits} 次`]];
+  if (scenario.id === "index") return [["数组首址 A", "7（固定）"], ["下标 IX", String(frame.ix)], ["有效地址 EA", String(frame.ea)], ["累加器 ACC", String(frame.acc)], ["本步数据访存", frame.active === "fold" ? `${visits} 次（折叠七轮）` : `${visits} 次`]];
+  if (scenario.id === "relative") return [["分支地址", String(frame.branch)], ["取指后 PC", String(frame.branch + 1)], ["位移 A", "-4"], ["目标 EA", String(frame.ea)], ["本例数据访存", "0 次（JLT 只改 PC）"]];
+  if (scenario.id === "immediate") return [["指令字段", "#3 是数据"], ["主存 EA", "无"], ["最终操作数", "3"], ["执行数据访存", "0 次"]];
+  if (scenario.id === "register") return [["指令字段", "R1 是寄存器编号"], ["主存地址", "无需形成"], ["教材常记", "EA=R1（选择寄存器）"], ["最终操作数", String(frame.operand)], ["执行数据访存", "0 次"]];
+  return [["寻址方式", frame.mode], ["形式地址 A", String(frame.a)], ["有效地址 EA", String(frame.ea)], ["最终操作数", String(frame.operand)], ["执行数据访存", `${visits} 次（不含取指）`]];
+}
+
+function coAddressingVisual(scenario, frame, frameIndex) {
+  const renderers = {
+    direct: () => coAddressBasicVisual(scenario, frame),
+    indirect: () => coAddressBasicVisual(scenario, frame),
+    immediate: () => coAddressImmediateVisual(frame),
+    register: () => coAddressRegisterVisual(frame),
+    registerIndirect: () => coAddressRegisterIndirectVisual(frame),
+    base: () => coAddressBaseVisual(frame),
+    index: () => coAddressIndexVisual(frame),
+    relative: () => coAddressRelativeVisual(frame),
+    stack: () => coAddressStackVisual(frame, frameIndex),
+    x86: () => coAddressX86Visual(frame),
+  };
+  return coInstructionVisual({
+    kicker: scenario.id === "x86" ? "真实架构综合" : "原理教学",
+    title: scenario.label,
+    subtitle: scenario.short,
+    process: scenario.frames.map((item) => item.title),
+    activeIndex: frameIndex,
+    body: renderers[scenario.id](),
+    facts: coAddressingFacts(scenario, frame),
+  });
+}
+
+class CoDataAddressingLab extends CoInstructionScenarioLab {
+  constructor() { super("直接寻址 · 等待形成 EA", CO_ADDRESSING_SCENARIOS, "direct", coAddressingVisual); }
+}
+
+const CO_X86_MODEL = Object.freeze({ BYTE_BITS: 8, WORD_BITS: 16, DWORD_BITS: 32, BYTE_MASK: 0xff, DWORD_BASE: 0x100000000, SIGN_BIT: 0x80000000 });
+const CO_X86_INITIAL_FLAGS = Object.freeze({ OF: 0, SF: 0, ZF: 0, CF: 1 });
+const CO_X86_UNDEFINED_FLAGS = Object.freeze({ OF: "未定义", SF: "未定义", ZF: "未定义", CF: "未定义" });
+const CO_X86_GROUPS = Object.freeze([
+  { id: "registers", label: "寄存器与部分写入", short: "EAX / AX / AH / AL", cases: ["alias-al", "alias-ah", "alias-ax"] },
+  { id: "mov", label: "MOV 数据传送", short: "源不变，目的被替换", cases: ["mov-register", "mov-immediate", "mov-load", "mov-store"] },
+  { id: "width", label: "数据宽度与小端", short: "1 / 2 / 4 个字节", cases: ["width-byte", "width-word", "width-dword"] },
+  { id: "arithmetic", label: "基本算术", short: "ADD / SUB / INC / DEC / NEG", cases: ["add", "sub", "inc", "dec", "neg"] },
+  { id: "multiply", label: "乘除与隐含寄存器", short: "EDX:EAX / 商与余数", cases: ["mul", "imul", "div", "idiv"] },
+  { id: "logic", label: "按位逻辑与移位", short: "逐位运算，不是逻辑判断", cases: ["and", "or", "xor", "not", "shl", "shr"] },
+  { id: "compare", label: "比较与标志位", short: "CMP / TEST 不写回操作数", cases: ["cmp", "test"] },
+  { id: "syntax", label: "Intel / AT&T", short: "同一操作，两种写法", cases: ["syntax-register", "syntax-immediate", "syntax-memory"] },
+]);
+
+function coX86ModelHex(value, digits = CO_X86_MODEL.DWORD_BITS / 4) {
+  return `0x${(value >>> 0).toString(16).toUpperCase().padStart(digits, "0")}`;
+}
+
+function coX86ModelState(regs = {}, memory = [], flags = CO_X86_INITIAL_FLAGS) {
+  return Object.freeze({
+    regs: Object.freeze(Object.fromEntries(Object.entries(regs).map(([name, value]) => [name, value >>> 0]))),
+    memory: Object.freeze(memory.map((cell) => Object.freeze({ ...cell }))),
+    flags: Object.freeze({ ...flags }),
+  });
+}
+
+function coX86ModelBytes(address, values) {
+  return values.map((value, index) => ({ address: address + index, value }));
+}
+
+function coX86ModelWrite(memory, address, value, width) {
+  const byteCount = width / CO_X86_MODEL.BYTE_BITS;
+  return memory.map((cell) => {
+    const offset = cell.address - address;
+    return offset >= 0 && offset < byteCount
+      ? { ...cell, value: Math.floor((value >>> 0) / (2 ** (offset * CO_X86_MODEL.BYTE_BITS))) & CO_X86_MODEL.BYTE_MASK }
+      : { ...cell };
+  });
+}
+
+function coX86ModelFlags(operation, left, right, width = CO_X86_MODEL.DWORD_BITS) {
+  const modulus = 2 ** width;
+  const signBit = modulus / 2;
+  const subtract = operation === "sub";
+  const result = ((subtract ? left - right : left + right) % modulus + modulus) % modulus;
+  const leftSign = left >= signBit;
+  const rightSign = right >= signBit;
+  const resultSign = result >= signBit;
+  return { OF: Number(subtract ? leftSign !== rightSign && resultSign !== leftSign : leftSign === rightSign && resultSign !== leftSign), SF: Number(resultSign), ZF: Number(result === 0), CF: Number(subtract ? left < right : left + right >= modulus) };
+}
+
+// 每条指令有自己的固定初态；切换案例不是继续执行上一条指令。
+const CO_X86_CASES = (() => {
+  const cases = {};
+  const registerBefore = () => coX86ModelState({ EAX: 6, EBX: 3 });
+  const addCase = (spec) => {
+    cases[spec.id] = Object.freeze({ width: CO_X86_MODEL.DWORD_BITS, writeRegs: [], writeAddresses: [], flagNote: "MOV 不改变标志位。", ...spec });
+  };
+  const aliasInitial = 0x12345678;
+  [
+    { id: "alias-al", name: "AL", width: CO_X86_MODEL.BYTE_BITS, shift: 0, value: 0xaa, range: "7..0" },
+    { id: "alias-ah", name: "AH", width: CO_X86_MODEL.BYTE_BITS, shift: CO_X86_MODEL.BYTE_BITS, value: 0xbb, range: "15..8" },
+    { id: "alias-ax", name: "AX", width: CO_X86_MODEL.WORD_BITS, shift: 0, value: 0xcdef, range: "15..0" },
+  ].forEach((item) => {
+    const mask = ((2 ** item.width - 1) << item.shift) >>> 0;
+    const result = ((aliasInitial & ~mask) | (item.value << item.shift)) >>> 0;
+    const immediate = coX86ModelHex(item.value, item.width / 4);
+    addCase({ id: item.id, group: "registers", label: `写 ${item.name}`, code: `mov ${item.name.toLowerCase()}, ${immediate}`, family: "alias", width: item.width,
+      destination: item.name, source: "立即数", sourceValue: immediate, destValue: coX86ModelHex((aliasInitial >>> item.shift) & (2 ** item.width - 1), item.width / 4),
+      before: coX86ModelState({ EAX: aliasInitial }), after: coX86ModelState({ EAX: result }), writeRegs: ["EAX"],
+      expression: `${item.name} ← ${immediate}`, calculation: `只替换 EAX 的 ${item.range} 位；完整 EAX = ${coX86ModelHex(result)}`,
+      resultLabel: "完整 EAX", result: coX86ModelHex(result),
+      readNote: `${item.name} 不是独立于 EAX 的新寄存器，而是 EAX 中 ${item.width} 位的别名。`,
+      writeNote: `${item.name} 对应位被覆盖，EAX 其他位保持原值。`, rule: "AX 是 EAX 的低 16 位；AH 与 AL 分别是 AX 的高、低 8 位。", alias: { name: item.name, value: item.value },
+    });
+  });
+
+  [
+    { id: "mov-register", label: "寄存器 → 寄存器", code: "mov eax, ebx", source: "EBX", value: 3, readNote: "读出 EBX 中的数，而不是 EBX 所指地址处的数据。", rule: "Intel 语法：目的在左，源在右；复制数据不清空源。" },
+    { id: "mov-immediate", label: "立即数 → 寄存器", code: "mov eax, 7", source: "立即数 7", value: 7, readNote: "7 就是指令中给出的常数，不是地址，不会访问第 7 个字节。", rule: "立即数可以作为源，不能作为写入目的。" },
+  ].forEach((item) => addCase({ id: item.id, group: "mov", label: item.label, code: item.code, family: "transfer", destination: "EAX", source: item.source,
+    before: registerBefore(), after: coX86ModelState({ EAX: item.value, EBX: 3 }), writeRegs: ["EAX"], sourceValue: String(item.value), destValue: "6",
+    expression: `EAX ← ${item.source}`, calculation: `复制数值 ${item.value}，等待覆盖 EAX`, resultLabel: "EAX", result: String(item.value),
+    readNote: item.readNote, writeNote: `EAX 的旧值 6 被覆盖为 ${item.value}；源保持不变。`, rule: item.rule,
+  }));
+
+  const loadedBytes = coX86ModelBytes(108, [7, 0, 0, 0]);
+  addCase({ id: "mov-load", group: "mov", label: "主存 → 寄存器", code: "mov eax, dword ptr [ebx+8]", family: "memory", destination: "EAX", source: "[EBX+8]",
+    before: coX86ModelState({ EAX: 6, EBX: 100 }, loadedBytes), after: coX86ModelState({ EAX: 7, EBX: 100 }, loadedBytes), writeRegs: ["EAX"],
+    sourceValue: "7（连续 4 字节）", destValue: "6", addressNote: "EBX + 8 = 100 + 8 = 108，访问第 108～111 个字节。",
+    expression: "EAX ← M32[EBX + 8]", calculation: "字节 7 / 0 / 0 / 0 按小端拼成 32 位数 7", resultLabel: "EAX", result: "7",
+    readNote: "先形成地址 108，再读取从此处开始的 4 个字节。地址 108 不是取出的数据。", writeNote: "EAX 改为 7；4 个主存字节和 EBX 都不改变。",
+    rule: "dword ptr 是 32 位数据宽度，不代表主存地址本身的宽度。",
+  });
+  const storeBefore = coX86ModelBytes(108, [11, 22, 33, 44]);
+  addCase({ id: "mov-store", group: "mov", label: "寄存器 → 主存", code: "mov dword ptr [ebx+8], eax", family: "memory", destination: "[EBX+8]", source: "EAX",
+    before: coX86ModelState({ EAX: 7, EBX: 100 }, storeBefore), after: coX86ModelState({ EAX: 7, EBX: 100 }, coX86ModelWrite(storeBefore, 108, 7, CO_X86_MODEL.DWORD_BITS)), writeAddresses: [108, 109, 110, 111],
+    sourceValue: "7", destValue: "字节 11 / 22 / 33 / 44", addressNote: "100 + 8 = 108；写地址 108～111，共 4 字节。",
+    expression: "M32[EBX + 8] ← EAX", calculation: "32 位数 7 拆成小端字节 7 / 0 / 0 / 0", resultLabel: "写入字节", result: "7 / 0 / 0 / 0",
+    readNote: "读出 EAX 的数据；EBX 只参与地址计算，不是要写入的数据。", writeNote: "仅覆盖主存地址 108～111；源 EAX 仍为 7。",
+    rule: "普通 MOV 不支持两个操作数同时是主存；内存到内存需要借助寄存器。",
+  });
+
+  const widthBefore = coX86ModelBytes(100, [11, 22, 33, 44]);
+  [
+    { id: "width-byte", keyword: "byte", width: CO_X86_MODEL.BYTE_BITS },
+    { id: "width-word", keyword: "word", width: CO_X86_MODEL.WORD_BITS },
+    { id: "width-dword", keyword: "dword", width: CO_X86_MODEL.DWORD_BITS },
+  ].forEach((item) => {
+    const byteCount = item.width / CO_X86_MODEL.BYTE_BITS;
+    const written = coX86ModelWrite(widthBefore, 100, 7, item.width);
+    addCase({ id: item.id, group: "width", label: `${item.keyword} · ${byteCount} 字节`, code: `mov ${item.keyword} ptr [100], 7`, family: "memory", width: item.width,
+      destination: "[100]", source: "立即数 7", before: coX86ModelState({}, widthBefore), after: coX86ModelState({}, written),
+      writeAddresses: Array.from({ length: byteCount }, (_, index) => 100 + index), sourceValue: "7", destValue: "字节 11 / 22 / 33 / 44",
+      expression: `从地址 100 起写入 ${byteCount} 字节`, calculation: `7 编码为 ${item.width} 位；待写字节 ${written.slice(0, byteCount).map((cell) => cell.value).join(" / ")}`,
+      resultLabel: "地址 100～103", result: written.map((cell) => cell.value).join(" / "), addressNote: `地址编号以十进制标出，每格是 1 个字节；本条指令覆盖 ${byteCount} 格。`,
+      readNote: `${item.keyword} ptr 指定 ${item.width} 位。三个宽度案例都从相同的四个初始字节独立开始。`,
+      writeNote: `只改写 ${byteCount} 个字节；${byteCount === 4 ? "这 4 格均在写入范围内。" : "其余字节保持原值，不能一起清零。"}`,
+      rule: "x86 使用小端：低有效字节放在低地址。写入 7 时，高位补零，但仅覆盖指定宽度。",
+    });
+  });
+
+  [
+    { id: "add", label: "ADD 加法", code: "add eax, ebx", left: 6, right: 3, operation: "add", value: 9, expression: "EAX + EBX", calculation: "6 + 3 = 9", source: "EBX", rule: "ADD 的目的 EAX 也要先作为加数读取；源 EBX 不变。" },
+    { id: "sub", label: "SUB 减法", code: "sub eax, ebx", left: 6, right: 3, operation: "sub", value: 3, expression: "EAX - EBX", calculation: "6 - 3 = 3", source: "EBX", rule: "SUB 是目的减源，不是源减目的；结果覆盖目的。" },
+    { id: "inc", label: "INC 自增", code: "inc eax", left: 6, right: 1, operation: "add", value: 7, expression: "EAX + 1", calculation: "6 + 1 = 7", source: "隐含常数 1", rule: "INC 更新 OF / SF / ZF，但保留原 CF，不等同于所有标志行为都与 ADD 一致。" },
+    { id: "dec", label: "DEC 自减", code: "dec eax", left: 6, right: 1, operation: "sub", value: 5, expression: "EAX - 1", calculation: "6 - 1 = 5", source: "隐含常数 1", rule: "DEC 更新 OF / SF / ZF，但保留原 CF。" },
+    { id: "neg", label: "NEG 取负", code: "neg eax", left: 0, right: 6, operation: "sub", value: (-6) >>> 0, expression: "0 - EAX", calculation: "0 - 6 = -6；32 位补码为 0xFFFFFFFA", source: "隐含常数 0", rule: "NEG 是算术取负，不是按位取反；CF 取决于原操作数是否为零。" },
+  ].forEach((item) => {
+    const flags = coX86ModelFlags(item.operation, item.left, item.right);
+    const preservesCarry = item.id === "inc" || item.id === "dec";
+    if (preservesCarry) flags.CF = CO_X86_INITIAL_FLAGS.CF;
+    addCase({ id: item.id, group: "arithmetic", label: item.label, code: item.code, family: "alu", destination: "EAX", source: item.source,
+      before: registerBefore(), after: coX86ModelState({ EAX: item.value, EBX: 3 }, [], flags), writeRegs: ["EAX"],
+      sourceValue: item.id === "neg" ? "0" : String(item.right), destValue: "6", expression: item.expression, calculation: item.calculation,
+      resultLabel: "EAX", result: item.id === "neg" ? "-6（0xFFFFFFFA）" : String(item.value),
+      readNote: "先保留 EAX 的执行前值 6，再把操作数送入运算；当前没有改写寄存器。",
+      writeNote: `将运算结果写入 EAX；EBX 仍为 3。${preservesCarry ? "CF 保持执行前的 1。" : "同时更新本页显示的四个标志位。"}`,
+      rule: item.rule, flagNote: preservesCarry ? "INC / DEC 保留 CF，其余显示的标志随结果更新。" : "OF 看有符号溢出，CF 看无符号进位/借位；SF 看最高位，ZF 看结果是否为零。",
+    });
+  });
+
+  [
+    { id: "mul", label: "MUL 无符号乘法", code: "mul ebx", left: 65536, right: 65536, signed: false },
+    { id: "imul", label: "IMUL 有符号乘法", code: "imul ebx", left: -7, right: 3, signed: true },
+  ].forEach((item) => {
+    // 一操作数乘法使用完整 64 位积；不能用 JS 的 32 位位运算截掉高半部。
+    const product = BigInt(item.left) * BigInt(item.right);
+    const encoded = BigInt.asUintN(CO_X86_MODEL.DWORD_BITS * 2, product);
+    const low = Number(encoded & BigInt(CO_X86_MODEL.DWORD_BASE - 1));
+    const high = Number(encoded >> BigInt(CO_X86_MODEL.DWORD_BITS));
+    const overflow = item.signed ? product !== BigInt.asIntN(CO_X86_MODEL.DWORD_BITS, product) : high !== 0;
+    const flags = { ...CO_X86_UNDEFINED_FLAGS, CF: Number(overflow), OF: Number(overflow) };
+    addCase({ id: item.id, group: "multiply", label: item.label, code: item.code, family: "wide", destination: "EDX:EAX", source: "EAX 与 EBX",
+      before: coX86ModelState({ EDX: 0, EAX: item.left, EBX: item.right }), after: coX86ModelState({ EDX: high, EAX: low, EBX: item.right }, [], flags), writeRegs: ["EDX", "EAX"],
+      sourceValue: `${item.left} 与 ${item.right}`, destValue: "EDX 与 EAX 的旧值", expression: "EDX:EAX ← EAX × EBX", calculation: `${item.left} × ${item.right} = ${product}`,
+      resultLabel: "64 位乘积", result: String(product),
+      readNote: `${item.code} 只显式写一个源，但另一个因数隐含在 EAX 中；${item.signed ? "按有符号数解释 EAX 与 EBX。" : "按无符号数解释 EAX 与 EBX。"}`,
+      writeNote: "高 32 位写 EDX，低 32 位写 EAX；冒号表示拼接成一个 64 位数，不是两个乘积。",
+      rule: "本例使用一操作数形式；IMUL 另有二/三操作数形式，不能把它与一操作数 MUL 混写。",
+      flagNote: "MUL / 一操作数 IMUL 仅 CF、OF 有定义；SF、ZF 未定义，不可用来判断乘积。",
+      wide: { kind: "multiply", signed: item.signed, left: String(item.left), right: String(item.right), highBefore: coX86ModelHex(0), lowBefore: coX86ModelHex(item.left), highAfter: coX86ModelHex(high), lowAfter: coX86ModelHex(low) },
+    });
+  });
+  [
+    { id: "div", label: "DIV 无符号除法", code: "div ebx", dividend: 20, divisor: 3, signed: false, high: 0 },
+    { id: "idiv", label: "IDIV 有符号除法", code: "idiv ebx", dividend: -20, divisor: 3, signed: true, high: CO_X86_MODEL.DWORD_BASE - 1 },
+  ].forEach((item) => {
+    const quotient = Math.trunc(item.dividend / item.divisor);
+    const remainder = item.dividend - quotient * item.divisor;
+    addCase({ id: item.id, group: "multiply", label: item.label, code: item.code, family: "wide", destination: "EAX（商） / EDX（余数）", source: "EDX:EAX 与 EBX",
+      before: coX86ModelState({ EDX: item.high, EAX: item.dividend, EBX: item.divisor }), after: coX86ModelState({ EDX: remainder, EAX: quotient, EBX: item.divisor }, [], CO_X86_UNDEFINED_FLAGS), writeRegs: ["EAX", "EDX"],
+      sourceValue: `${item.dividend} ÷ ${item.divisor}`, destValue: "64 位被除数 EDX:EAX", expression: "EDX:EAX ÷ EBX", calculation: `${item.dividend} ÷ ${item.divisor}：商 ${quotient}，余数 ${remainder}`,
+      resultLabel: "商 / 余数", result: `${quotient} / ${remainder}`,
+      readNote: item.signed ? "初态已将 -20 符号扩展到 EDX:EAX（可由 CDQ 完成）；不能只把 EAX 当作完整被除数。" : "本例 EDX=0，EAX=20，拼成 64 位无符号被除数 20；除数在 EBX。",
+      writeNote: `商 ${quotient} 写入 EAX，余数 ${remainder} 写入 EDX；EBX 保持不变。`,
+      rule: item.signed ? "IDIV 的商向零截断，余数与被除数同号（或为零）；除数非零且商必须装得下。" : "DIV 的被除数是 EDX:EAX，商与余数各为 32 位；除零或商越界会触发异常。",
+      flagNote: "DIV / IDIV 后这四个标志位均未定义，不能据此做条件判断。",
+      wide: { kind: "divide", signed: item.signed, left: String(item.dividend), right: String(item.divisor), highBefore: coX86ModelHex(item.high), lowBefore: coX86ModelHex(item.dividend), highAfter: coX86ModelHex(remainder), lowAfter: coX86ModelHex(quotient) },
+    });
+  });
+
+  [
+    { id: "and", label: "AND 按位与", code: "and al, bl", left: 6, right: 3, operator: "AND", value: 6 & 3, rule: "对应两位都为 1 才输出 1；常用于保留指定位置。" },
+    { id: "or", label: "OR 按位或", code: "or al, bl", left: 6, right: 3, operator: "OR", value: 6 | 3, rule: "对应两位有一个为 1 就输出 1；常用于置位。" },
+    { id: "xor", label: "XOR 按位异或", code: "xor al, bl", left: 6, right: 3, operator: "XOR", value: 6 ^ 3, rule: "对应两位不同才输出 1；同一个数与自己异或可清零。" },
+    { id: "not", label: "NOT 按位取反", code: "not al", left: 6, operator: "NOT", value: (~6) & CO_X86_MODEL.BYTE_MASK, rule: "逐位 0/1 互换；NOT 不等于 NEG 算术取负，也不改变标志位。" },
+    { id: "shl", label: "SHL 逻辑左移", code: "shl al, 1", left: 0x83, right: 1, operator: "SHL 1", value: (0x83 << 1) & CO_X86_MODEL.BYTE_MASK, rule: "左侧移出的位进入 CF；右侧补 0。本例只移 1 位，OF 有定义。" },
+    { id: "shr", label: "SHR 逻辑右移", code: "shr al, 1", left: 0x83, right: 1, operator: "SHR 1", value: 0x83 >>> 1, rule: "右侧移出的位进入 CF；左侧补 0。SHR 不做有符号数的符号扩展。" },
+  ].forEach((item) => {
+    const eaxBefore = (0x12340000 | item.left) >>> 0;
+    const ebxBefore = 0x56780003;
+    const flags = { OF: 0, SF: Number(item.value >= 2 ** (CO_X86_MODEL.BYTE_BITS - 1)), ZF: Number(item.value === 0), CF: 0 };
+    if (item.id === "not") Object.assign(flags, CO_X86_INITIAL_FLAGS);
+    if (item.id === "shl") {
+      flags.CF = item.left >>> (CO_X86_MODEL.BYTE_BITS - 1);
+      flags.OF = flags.SF ^ flags.CF;
+    }
+    if (item.id === "shr") { flags.CF = item.left & 1; flags.OF = item.left >>> (CO_X86_MODEL.BYTE_BITS - 1); }
+    const binary = (value) => value.toString(2).padStart(CO_X86_MODEL.BYTE_BITS, "0");
+    const source = item.id === "not" ? "AL（单操作数）" : item.id === "shl" || item.id === "shr" ? "移位计数 1" : "BL";
+    addCase({ id: item.id, group: "logic", label: item.label, code: item.code, family: "bits", width: CO_X86_MODEL.BYTE_BITS, destination: "AL", source,
+      before: coX86ModelState({ EAX: eaxBefore, EBX: ebxBefore }), after: coX86ModelState({ EAX: (eaxBefore & ~CO_X86_MODEL.BYTE_MASK) | item.value, EBX: ebxBefore }, [], flags), writeRegs: ["EAX"],
+      sourceValue: item.right === undefined ? binary(item.left) : item.right === 1 ? "1 位" : binary(item.right), destValue: binary(item.left),
+      expression: `${item.operator}：只操作 AL 的 8 位`, calculation: `${binary(item.left)} ${item.operator}${item.right === undefined ? "" : ` ${item.right === 1 ? "" : binary(item.right)}`} = ${binary(item.value)}（${item.value}）`,
+      resultLabel: "AL", result: `${binary(item.value)}（${item.value}）`,
+      readNote: "这里明确使用 8 位 AL，而不是把 32 位 EAX 假画成 8 位；EAX 的其余 24 位不参加本次运算。", writeNote: "仅把 8 位结果写回 AL；EAX 的高 24 位与 EBX 保持不变。",
+      rule: item.rule, flagNote: item.id === "not" ? "NOT 不更新任何标志位，四个标志保留原值。" : item.id === "shl" || item.id === "shr" ? "本例计数为 1：CF 是移出位，SF/ZF 来自结果，OF 按单步移位规则更新。" : "AND / OR / XOR 清除 CF、OF，并按结果更新 SF、ZF。",
+      bits: { left: item.left, right: item.right, operator: item.operator, result: item.value },
+    });
+  });
+
+  [
+    { id: "cmp", label: "CMP 比较", code: "cmp eax, ebx", eax: 6, ebx: 9, result: -3, expression: "临时计算 EAX - EBX", calculation: "6 - 9 = -3，只取标志，不写回 -3", flags: coX86ModelFlags("sub", 6, 9), rule: "CMP 具有 SUB 的标志行为，但丢弃数值结果；后续 Jcc 可根据标志选择路径。" },
+    { id: "test", label: "TEST 位测试", code: "test eax, ebx", eax: 6, ebx: 1, result: 0, expression: "临时计算 EAX AND EBX", calculation: "0110 AND 0001 = 0000，只取标志，不写回 0", flags: { OF: 0, SF: 0, ZF: 1, CF: 0 }, rule: "TEST 具有 AND 的标志行为，但不写回；本例用掩码 1 检查最低位。" },
+  ].forEach((item) => addCase({ id: item.id, group: "compare", label: item.label, code: item.code, family: "flags", destination: "标志寄存器", source: "EAX 与 EBX",
+    before: coX86ModelState({ EAX: item.eax, EBX: item.ebx }), after: coX86ModelState({ EAX: item.eax, EBX: item.ebx }, [], item.flags),
+    sourceValue: `EAX=${item.eax}，EBX=${item.ebx}`, destValue: "只改变标志", expression: item.expression, calculation: item.calculation, resultLabel: "临时结果（不写回）", result: String(item.result),
+    readNote: "读取两个操作数；指令虽然写在两个寄存器旁边，却没有数值写回目的。", writeNote: "EAX、EBX 均保持执行前值，只更新 OF / SF / ZF / CF。",
+    rule: item.rule, flagNote: "SF 是临时结果符号，ZF 是临时结果为零；判断有符号大小还需结合 OF，不能只看 CF。",
+  }));
+
+  [
+    { base: "mov-register", id: "syntax-register", label: "源 / 目的次序", att: "movl %ebx, %eax", notes: [["操作数次序", "Intel：目的,源；AT&T：源,目的"], ["寄存器前缀", "AT&T 在寄存器名前加 %"], ["宽度后缀", "movl 的 l 表示 32 位"]] },
+    { base: "mov-immediate", id: "syntax-immediate", label: "立即数与后缀", att: "movl $7, %eax", notes: [["立即数", "AT&T 用 $7 表示常数 7"], ["不要混淆", "AT&T 裸写 7 表示地址操作数，不是立即数"], ["宽度后缀", "b / w / l 分别对应 8 / 16 / 32 位"]] },
+  ].forEach((item) => addCase({ ...cases[item.base], id: item.id, group: "syntax", family: "syntax", label: item.label, att: item.att, syntaxNotes: item.notes,
+    readNote: "上下两种写法是同一个操作，不是先后执行两条指令。注意源、目的次序反转。", rule: "语法不同不改变运算含义；本实验处于 32 位 x86 模型。",
+  }));
+  const syntaxBytes = coX86ModelBytes(112, [7, 0, 0, 0]);
+  addCase({ id: "syntax-memory", group: "syntax", label: "内存地址表达式", code: "mov eax, dword ptr [ebx+ecx*4+4]", att: "movl 4(%ebx,%ecx,4), %eax", family: "syntax", destination: "EAX", source: "[EBX+ECX*4+4]",
+    before: coX86ModelState({ EAX: 6, EBX: 100, ECX: 2 }, syntaxBytes), after: coX86ModelState({ EAX: 7, EBX: 100, ECX: 2 }, syntaxBytes), writeRegs: ["EAX"],
+    sourceValue: "7", destValue: "6", expression: "EA = EBX + ECX × 4 + 4", calculation: "EA = 100 + 2 × 4 + 4 = 112；连续 4 字节组成数据 7", resultLabel: "EAX", result: "7",
+    readNote: "地址由基址、变址×比例和位移组成。先形成有效地址，再按 32 位宽度读取数据。", writeNote: "两种语法都把地址 112 起的 4 字节读入 EAX；EBX、ECX 和主存不变。",
+    addressNote: "112 是十进制字节地址；不是把 112 直接写入 EAX。", rule: "真实 x86 的比例因子只能是 1 / 2 / 4 / 8；这里使用可编码的 ×4。",
+    syntaxNotes: [["Intel 地址", "[基址 + 变址 × 比例 + 位移]"], ["AT&T 地址", "位移(基址,变址,比例)"], ["同一地址", "100 + 2 × 4 + 4 = 112"]],
+  });
+  return Object.freeze(cases);
+})();
+
+function coX86Frames(spec) {
+  // 教学帧不是 CPU 时钟周期。计算帧只显示临时结果，最后一帧才更改可见体系结构状态。
+  return [
+    { title: "执行前", text: "先看旧值：指令尚未执行，寄存器、字节内存和标志位都保持初态。", invariant: "每个案例独立开始，不继承上一案例的运算结果。", phase: 0, state: spec.before },
+    { title: "识别操作数", text: spec.readNote, invariant: spec.rule, phase: 1, state: spec.before },
+    { title: "运算 / 传送", text: spec.calculation, invariant: "当前是临时运算或待写入数据；寄存器、内存和标志仍未写回。", phase: 2, state: spec.before },
+    { title: "写回与对照", text: spec.writeNote, invariant: spec.flagNote, phase: 3, state: spec.after },
+  ];
+}
+
+const CO_X86_VIEW = Object.freeze({ byteBits: 8, registerBytes: 4, hexDigits: 8, byteMask: 255, computePhase: 2, commitPhase: 3 });
+
+function coX86RegisterValue(value, signed = false) {
+  return `<strong>${escapeHtml(String(signed ? value | 0 : value))}</strong><small>${signed ? "有符号 · " : ""}0x${(value >>> 0).toString(16).toUpperCase().padStart(CO_X86_VIEW.hexDigits, "0")}</small>`;
+}
+
+function coX86StateVisual(spec, frame) {
+  const committed = frame.phase === CO_X86_VIEW.commitPhase;
+  const registers = Object.entries(frame.state.regs).map(([name, value]) => {
+    const changed = committed && spec.writeRegs.includes(name) && value !== spec.before.regs[name];
+    const signed = spec.id === "neg" || Boolean(spec.wide?.signed);
+    return `<tr data-x86-register="${name}"><th scope="row">${name}</th><td>${coX86RegisterValue(spec.before.regs[name], signed)}</td><td class="current ${changed ? "is-changed" : ""}">${coX86RegisterValue(value, signed)}${changed ? '<em>已写回</em>' : ""}</td></tr>`;
+  }).join("");
+  const flagNames = { OF: "有符号溢出", SF: "结果符号", ZF: "结果为零", CF: "进位 / 借位" };
+  const flags = Object.entries(frame.state.flags).map(([name, value]) => `<div class="co-x86-flag ${committed && value !== spec.before.flags[name] ? "is-changed" : ""}" data-x86-flag="${name}"><span>${name} · ${flagNames[name]}</span><strong>${escapeHtml(String(value))}</strong><small>原值 ${escapeHtml(String(spec.before.flags[name]))}</small></div>`).join("");
+  const memory = frame.state.memory.length ? `<div class="co-x86-memory"><h4>字节内存 <small>每格 1 字节 · 地址 / 数据均为十进制</small></h4><div class="co-x86-bytes">${frame.state.memory.map((byte, index) => {
+    const target = frame.phase > 0 && spec.writeAddresses.includes(byte.address);
+    const changed = committed && byte.value !== spec.before.memory[index].value;
+    return `<div class="co-x86-byte ${target ? "is-target" : ""} ${changed ? "is-changed" : ""}" data-x86-address="${byte.address}"><label>地址 ${byte.address}</label><strong>${byte.value}</strong><small>${committed ? `${changed ? "原值" : "保持"} ${spec.before.memory[index].value}` : target ? "待写入" : "当前数据"}</small></div>`;
+  }).join("")}</div></div>` : "";
+  const preservesFlags = ["registers", "mov", "width", "syntax"].includes(spec.group);
+  return `<section class="co-x86-state ${frame.state.memory.length ? "has-memory" : ""}"><h3>机器状态 <small>${committed ? "执行前后对照" : "指令尚未写回"}</small></h3>${registers ? `<table class="co-x86-registers"><thead><tr><th>寄存器</th><th>执行前</th><th>当前值</th></tr></thead><tbody>${registers}</tbody></table>` : ""}${memory}${preservesFlags ? '<p class="co-x86-state-note">MOV 不改变标志位，本例只观察数据的复制和覆盖。</p>' : `<div class="co-x86-flags">${flags}</div><p class="co-x86-state-note">${escapeHtml(committed ? spec.flagNote : "标志位仍是执行前的值，本步尚未更新。")}</p>`}</section>`;
+}
+
+function coX86Operands(spec) {
+  return `<div class="co-x86-operands"><section><span>目的 / 执行前</span><code>${escapeHtml(spec.destination)}</code><strong>${escapeHtml(spec.destValue)}</strong></section><section><span>源 / 输入</span><code>${escapeHtml(spec.source)}</code><strong>${escapeHtml(spec.sourceValue)}</strong></section></div>`;
+}
+
+function coX86BitsVisual(spec, phase) {
+  const bits = spec.bits;
+  const row = (label, value, result = false) => `<div class="co-x86-bit-row"><span>${label}</span><div>${Array.from({ length: spec.width }, (_, index) => `<span class="co-x86-bit ${result && phase >= CO_X86_VIEW.computePhase ? "is-changed" : ""}">${value === null ? "·" : (value >>> (spec.width - index - 1)) & 1}</span>`).join("")}</div><strong>${value === null ? "待计算" : value}</strong></div>`;
+  const shifting = /SH[LR]/i.test(bits.operator);
+  const shiftLeft = spec.id === "shl";
+  const wiring = shifting ? `<svg class="co-x86-shift" viewBox="0 0 400 45" preserveAspectRatio="none" role="img" aria-label="${shiftLeft ? "各位左移一位，最低位补零，最高位移入 CF" : "各位右移一位，最高位补零，最低位移入 CF"}">${Array.from({ length: spec.width - 1 }, (_, index) => {
+    const from = shiftLeft ? index + 1 : index;
+    const to = shiftLeft ? index : index + 1;
+    return `<path d="M ${from * 50 + 25} 2 L ${to * 50 + 25} 35"/>`;
+  }).join("")}<text x="${shiftLeft ? 375 : 25}" y="38" text-anchor="middle">补 0</text></svg>` : "";
+  return `<div class="co-x86-bits">${row("原 AL", bits.left)}${bits.right === undefined || shifting ? "" : row("源 BL", bits.right)}${wiring}${row(phase === CO_X86_VIEW.commitPhase ? "新 AL" : "暂存", phase >= CO_X86_VIEW.computePhase ? bits.result : null, true)}</div><p class="co-x86-rule">${shifting ? "移位计数为 1。" : ""}${escapeHtml(spec.rule)}</p>`;
+}
+
+function coX86AliasVisual(spec, frame) {
+  const committed = frame.phase === CO_X86_VIEW.commitPhase;
+  const firstTarget = spec.alias.name === "AH" ? 2 : spec.alias.name === "AX" ? 2 : 3;
+  const lastTarget = spec.alias.name === "AH" ? 2 : 3;
+  return `<div class="co-x86-alias" aria-label="EAX 的四个字节及部分寄存器位置">${Array.from({ length: CO_X86_VIEW.registerBytes }, (_, index) => {
+    const shift = (CO_X86_VIEW.registerBytes - index - 1) * CO_X86_VIEW.byteBits;
+    const target = index >= firstTarget && index <= lastTarget;
+    const value = (frame.state.regs.EAX >>> shift) & CO_X86_VIEW.byteMask;
+    return `<div class="co-x86-byte ${target ? "is-target" : ""} ${target && committed ? "is-changed" : ""}"><label>位 ${shift + CO_X86_VIEW.byteBits - 1}–${shift}</label><strong>0x${value.toString(16).toUpperCase().padStart(2, "0")}</strong><small>${index === 2 ? "AH" : index === 3 ? "AL" : "不属于 AX"}</small></div>`;
+  }).join("")}</div><div class="co-x86-alias-bracket"><span>EAX：完整 32 位</span><strong>AX：低 16 位，含 AH 和 AL</strong></div>`;
+}
+
+function coX86WideVisual(spec, phase) {
+  const wide = spec.wide;
+  const computed = phase >= CO_X86_VIEW.computePhase;
+  const dividing = wide.kind === "divide";
+  return `<div class="co-x86-wide"><section><span>${dividing ? "输入：EDX:EAX 拼成一个 64 位被除数" : "输入：EAX 与源相乘（源不变）"}</span><strong>${escapeHtml(wide.left)} ${dividing ? "÷" : "×"} ${escapeHtml(wide.right)}</strong></section><div class="co-x86-wide-pair"><section><span>${dividing ? "EDX：余数" : "EDX：积的高 32 位"}</span><strong>${computed ? escapeHtml(wide.highAfter) : "待计算"}</strong></section><section><span>${dividing ? "EAX：商" : "EAX：积的低 32 位"}</span><strong>${computed ? escapeHtml(wide.lowAfter) : "待计算"}</strong></section></div><small>${phase === CO_X86_VIEW.computePhase ? "这里是运算结果，左侧 EDX / EAX 还未写回。" : phase === CO_X86_VIEW.commitPhase ? "已同时写回 EDX 和 EAX；源寄存器保持不变。" : "EDX:EAX 表示高低位拼接成的一个 64 位数。"}</small></div><p class="co-x86-rule">${escapeHtml(spec.rule)}</p>`;
+}
+
+function coX86OperationVisual(spec, frame) {
+  const phase = frame.phase;
+  const computed = phase >= CO_X86_VIEW.computePhase;
+  const committed = phase === CO_X86_VIEW.commitPhase;
+  let graphic;
+  if (spec.family === "bits") graphic = coX86BitsVisual(spec, phase);
+  else if (spec.family === "alias") graphic = coX86AliasVisual(spec, frame);
+  else if (spec.family === "wide") graphic = coX86WideVisual(spec, phase);
+  else if (spec.family === "syntax") graphic = `<table class="co-x86-syntax"><tbody>${spec.syntaxNotes.map(([label, value]) => `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join("")}</tbody></table>`;
+  else if (spec.group === "width") graphic = `<div class="co-x86-memory"><h4>把立即数 7 拆成 ${spec.width / CO_X86_VIEW.byteBits} 个字节</h4><div class="co-x86-bytes">${spec.before.memory.map((byte, index) => `<div class="co-x86-byte ${spec.writeAddresses.includes(byte.address) ? "is-target" : ""}"><label>地址 ${byte.address}</label><strong>${spec.writeAddresses.includes(byte.address) ? computed ? spec.after.memory[index].value : "待写" : "不写"}</strong><small>${index === 0 ? "低位字节" : spec.writeAddresses.includes(byte.address) ? "高位字节" : "保留原数据"}</small></div>`).join("")}</div></div><p class="co-x86-rule">小端序：低位字节放在低地址。写入宽度以外的字节不受影响。</p>`;
+  else if (spec.family === "memory") graphic = `<div class="co-x86-calc"><span>${spec.writeAddresses.length ? "寄存器写入内存" : "内存读入寄存器"}</span><strong>${escapeHtml(spec.addressNote)}</strong><p>${escapeHtml(computed ? spec.calculation : "先形成有效地址，再按 dword 指定的 4 字节宽度访问。")}</p></div>`;
+  else graphic = `<div class="co-x86-calc"><span>${spec.family === "transfer" ? "数据传送" : spec.family === "flags" ? "只比较 / 测试，不保存结果" : "ALU 演算"}</span><strong>${escapeHtml(computed ? spec.calculation : spec.expression)}</strong><p>${escapeHtml(phase === 0 ? "先看左侧的原始数据，再点“下一步”。" : phase === 1 ? spec.addressNote || "输入已经确定，目的位置仍保持原值。" : phase === CO_X86_VIEW.computePhase ? "结果已算出，尚未写回；左侧仍保留原始状态。" : spec.writeNote)}</p></div>`;
+  const title = { alias: "同一个寄存器，不同的写入范围", transfer: "源 → 目的：复制，不是搬空", memory: spec.group === "width" ? "写入范围决定覆盖几个字节" : spec.writeAddresses.length ? "EAX → 字节内存" : "字节内存 → EAX", alu: "先取数，再运算，最后写回", wide: "隐含寄存器必须一起看", bits: "逐位观察：每格是真实的 1 bit", flags: "寄存器不变，只更新标志", syntax: "两种写法，只执行同一条指令" }[spec.family];
+  return `<section class="co-x86-operation"><h3>${title}</h3>${["bits", "wide"].includes(spec.family) ? "" : coX86Operands(spec)}${graphic}<div class="co-x86-result ${committed ? "is-committed" : computed ? "is-computed" : ""}" data-x86-result><span>${committed ? spec.family === "flags" ? "临时数值已丢弃 · 只更新标志" : "执行后" : computed ? "暂存结果 · 尚未写回" : "结果区"}</span><strong>${escapeHtml(computed ? spec.result : "尚未执行")}</strong></div></section>`;
+}
+
+function coAssemblyVisual(spec, frame) {
+  const group = CO_X86_GROUPS.find((item) => item.id === spec.group);
+  const stages = ["观察初态", "识别操作数", "演算 / 传送", "写回与对照"];
+  return `<article class="co-x86-lesson" data-x86-case-id="${spec.id}" data-x86-phase="${frame.phase}">
+    <header class="co-x86-heading"><div><h2>${escapeHtml(group.label)}</h2><p>32 位 x86 · 固定独立案例 · 4 个教学步骤，非时钟周期</p></div><ol class="co-x86-progress">${stages.map((label, index) => `<li class="${index === frame.phase ? "is-current" : index < frame.phase ? "is-done" : ""}" aria-current="${index === frame.phase ? "step" : "false"}"><span>0${index + 1}</span><strong>${label}</strong></li>`).join("")}</ol></header>
+    <nav class="co-x86-casebar" aria-label="${escapeHtml(group.label)}固定案例">${group.cases.map((id) => `<button type="button" data-x86-case="${id}" aria-pressed="${id === spec.id}" class="${id === spec.id ? "is-active" : ""}">${escapeHtml(CO_X86_CASES[id].label)}</button>`).join("")}</nav>
+    <div class="co-x86-command"><div><span>当前指令 · Intel</span><code>${escapeHtml(spec.code)}</code></div>${spec.att ? `<div class="co-x86-syntax-alt"><span>同一条 · AT&amp;T</span><code>${escapeHtml(spec.att)}</code></div>` : `<small>${escapeHtml(spec.width + " 位操作")}<br>案例切换后，初态独立恢复</small>`}</div>
+    <div class="co-x86-workbench">${coX86StateVisual(spec, frame)}${coX86OperationVisual(spec, frame)}</div>
+    <footer class="co-x86-caption"><strong>${escapeHtml(frame.title)}</strong><p>${escapeHtml(frame.text)}</p><small>${escapeHtml(frame.invariant)}</small></footer>
+  </article>`;
+}
+
+class CoAssemblyReadingLab extends CoBaseLab {
+  constructor() {
+    super("ADD · 先观察 EAX 和 EBX 的原值");
+    this.activeScenario = "add";
+    this.handleCaseClick = (event) => {
+      const button = event.target.closest("[data-x86-case]");
+      if (!button || !CO_X86_CASES[button.dataset.x86Case]) return;
+      const id = button.dataset.x86Case;
+      useLabSteps(this.run(id));
+      els.visualStage.querySelector(`[data-x86-case="${id}"]`)?.focus({ preventScroll: true });
+    };
+  }
+
+  run(caseId = this.activeScenario) {
+    const spec = CO_X86_CASES[caseId] || CO_X86_CASES.add;
+    this.activeScenario = spec.id;
+    // 每个案例的四帧均由固定快照产生，回退和重置不依赖执行副作用。
+    const steps = coX86Frames(spec).map((frame, index) => {
+      const step = demoStep(spec.label, frame.title, frame.text, frame.invariant, coAssemblyVisual(spec, frame));
+      step.summary = `${spec.code} · ${index + 1}/4 · ${frame.title}`;
+      return step;
+    });
+    this.lastSummary = `${spec.code} · 独立四步演示`;
+    return steps;
+  }
+}
+
+const CO_CONTROL_SCENARIOS = Object.freeze({
+  ifTrue: {
+    id: "ifTrue", label: "if：条件成立", short: "a=7，b=6，选择 a",
+    source: ["if (a > b)", "    c = a;", "else", "    c = b;"],
+    code: ["mov eax,7", "mov ebx,6", "cmp eax,ebx", "jg NEXT", "mov ecx,ebx", "jmp END", "NEXT: mov ecx,eax", "END:"],
+    frames: [
+      { title: "装入 a=7、b=6", text: "EAX 保存 a，EBX 保存 b。", invariant: "MOV 只准备数据，不决定分支。", line: 1, regs: { EAX: 7, EBX: 6, ECX: "?" }, flags: "OF=0 SF=0 ZF=0 CF=0", edge: "准备" },
+      { title: "CMP 计算 7-6，但不保存结果", text: "减法结果为正，标志位记录比较关系。", invariant: "CMP 只改标志位，不改 EAX 和 EBX。", line: 2, regs: { EAX: 7, EBX: 6, ECX: "?" }, flags: "OF=0 SF=0 ZF=0 CF=0", edge: "比较" },
+      { title: "JG 条件成立，跳到 NEXT", text: "有符号大于条件为 ZF=0 且 SF=OF。", invariant: "本拍只高亮被采用的真分支。", line: 3, regs: { EAX: 7, EBX: 6, ECX: "?" }, flags: "ZF=0，SF=OF", edge: "真分支" },
+      { title: "执行 c=a，ECX=7", text: "假分支的两条指令被跳过。", invariant: "最终 c=7。", line: 6, regs: { EAX: 7, EBX: 6, ECX: 7 }, flags: "保持", edge: "结束" },
+    ],
+  },
+  ifFalse: {
+    id: "ifFalse", label: "if：条件不成立", short: "a=5，b=6，选择 b",
+    source: ["if (a > b)", "    c = a;", "else", "    c = b;"],
+    code: ["mov eax,5", "mov ebx,6", "cmp eax,ebx", "jg NEXT", "mov ecx,ebx", "jmp END", "NEXT: mov ecx,eax", "END:"],
+    frames: [
+      { title: "装入 a=5、b=6", text: "寄存器准备完成。", invariant: "比较前还没有决定走哪条路径。", line: 1, regs: { EAX: 5, EBX: 6, ECX: "?" }, flags: "未更新", edge: "准备" },
+      { title: "CMP 计算 5-6，结果为负", text: "SF=1、OF=0，因此 SF≠OF。", invariant: "有符号比较必须联合看 SF 与 OF。", line: 2, regs: { EAX: 5, EBX: 6, ECX: "?" }, flags: "OF=0 SF=1 ZF=0 CF=1", edge: "比较" },
+      { title: "JG 不成立，顺序进入 else", text: "CPU 不跳到 NEXT，而是执行下一条 mov ecx,ebx。", invariant: "条件不成立时继续顺序取指。", line: 3, regs: { EAX: 5, EBX: 6, ECX: "?" }, flags: "ZF=0，SF≠OF", edge: "假分支" },
+      { title: "执行 c=b，ECX=6", text: "随后 JMP END 跳过真分支。", invariant: "最终 c=6。", line: 4, regs: { EAX: 5, EBX: 6, ECX: 6 }, flags: "保持", edge: "结束" },
+    ],
+  },
+  forLoop: {
+    id: "forLoop", label: "for 累加", short: "1+2+...+100=5050",
+    source: ["int result = 0;", "for (int i=1; i<=100; i++)", "    result += i;"],
+    code: ["mov eax,0", "mov edx,1", "cmp edx,100", "jg L2", "L1: add eax,edx", "inc edx", "cmp edx,100", "jle L1", "L2:"],
+    frames: [
+      { title: "初始化 result=0，i=1", text: "EAX 保存累加和，EDX 保存循环变量。", invariant: "进入循环前先建立初值。", line: 1, regs: { EAX: 0, EDX: 1 }, flags: "未判断", edge: "初始化" },
+      { title: "循环前判断 1≤100", text: "CMP 后 JG 不成立，进入循环主体。", invariant: "先判断再执行，因此循环可能一次也不运行。", line: 2, regs: { EAX: 0, EDX: 1 }, flags: "1≤100", edge: "进入主体" },
+      { title: "第 1 次：EAX=0+1=1", text: "完成累加后，INC 把 i 更新为 2。", invariant: "循环不变量：EAX 保存 1 到 i-1 的和。", line: 4, regs: { EAX: 1, EDX: 2 }, flags: "继续", edge: "主体" },
+      { title: "折叠中间 98 次迭代", text: "页面不逐条铺开相同过程；到 i=100 前，EAX 已为 4950。", invariant: "1+...+99=4950。", line: 7, regs: { EAX: 4950, EDX: 100 }, flags: "100≤100", edge: "继续循环" },
+      { title: "最后一次加入 100", text: "EAX=4950+100=5050，随后 EDX 变为 101。", invariant: "最终有效累加结果为 5050。", line: 4, regs: { EAX: 5050, EDX: 101 }, flags: "待退出", edge: "最后一次" },
+      { title: "101≤100 不成立，退出", text: "JLE 不跳转，顺序到达 L2。", invariant: "循环结束时 EAX=5050。", line: 8, regs: { EAX: 5050, EDX: 101 }, flags: "101>100", edge: "退出" },
+    ],
+  },
+  loop: {
+    id: "loop", label: "LOOP 指令", short: "ECX=3 与展开写法",
+    source: ["重复执行 BODY 三次"],
+    code: ["mov ecx,3", "BODY: ...", "loop BODY", "等价：dec ecx", "      cmp ecx,0", "      jne BODY"],
+    frames: [
+      { title: "ECX=3，执行第 1 次 BODY", text: "LOOP 隐含使用 ECX 作为计数器。", invariant: "LOOP 会先把 ECX 减 1，再判断是否为 0。", line: 1, regs: { ECX: 3, 次数: 1 }, flags: "隐含计数", edge: "BODY" },
+      { title: "LOOP 后 ECX=2，继续跳转", text: "2 不为 0，因此回到 BODY。", invariant: "效果等价于 dec ecx 后条件跳转。", line: 2, regs: { ECX: 2, 次数: 1 }, flags: "ECX≠0", edge: "回跳" },
+      { title: "再次执行后 ECX=1", text: "仍不为 0，第三次进入 BODY。", invariant: "循环体共执行 3 次。", line: 2, regs: { ECX: 1, 次数: 2 }, flags: "ECX≠0", edge: "回跳" },
+      { title: "最后 LOOP 令 ECX=0，退出", text: "计数归零，不再跳转。", invariant: "LOOP 是 dec + 判断 + 跳转的紧凑表达。", line: 2, regs: { ECX: 0, 次数: 3 }, flags: "ECX=0", edge: "退出" },
+    ],
+  },
+});
+
+function coControlVisual(scenario, frame, frameIndex) {
+  const flowNodes = scenario.id.startsWith("if")
+    ? ["装入 a、b", "CMP a-b", "条件成立？", "c=b", "c=a", "END"]
+    : scenario.id === "forLoop" ? ["初始化", "i≤100？", "result+=i", "i++", "退出"] : ["BODY", "ECX--", "ECX≠0？", "退出"];
+  const activeFlow = Math.min(frameIndex, flowNodes.length - 1);
+  const body = `<section class="co-control-layout"><div class="co-control-source"><span>高级语言</span>${coInstructionCode(scenario.source, scenario.id.startsWith("if") ? [frame.edge === "真分支" || frame.edge === "结束" ? 1 : frame.edge === "假分支" ? 3 : 0] : [Math.min(frameIndex, scenario.source.length - 1)])}</div><div class="co-control-assembly"><span>机器级执行</span>${coInstructionCode(scenario.code, [frame.line])}</div><div class="co-control-flow"><span>控制流图</span>${flowNodes.map((node, index) => `<div class="${index < activeFlow ? "is-done" : index === activeFlow ? "is-active" : ""}"><i>${index + 1}</i><strong>${escapeHtml(node)}</strong></div>`).join("")}</div><div class="co-control-state">${coInstructionRegisters(frame.regs, Object.keys(frame.regs))}<p><span>标志位</span><strong>${escapeHtml(frame.flags)}</strong></p><p><span>本拍路径</span><strong>${escapeHtml(frame.edge)}</strong></p></div></section>`;
+  const programResult = scenario.id.startsWith("if")
+    ? `c=${frame.regs.ECX === "?" ? "待定" : frame.regs.ECX}`
+    : scenario.id === "forLoop"
+      ? `result=${frame.regs.EAX}`
+      : `已执行 ${frame.regs.次数} 次`;
+  return coInstructionVisual({ kicker: "C 语句 → x86 控制流", title: scenario.label, subtitle: scenario.short, process: scenario.frames.map((item) => item.title), activeIndex: frameIndex, body, facts: [["当前汇编", scenario.code[frame.line] || "结束"], ["实际路径", frame.edge], ["程序结果", programResult], ["寄存器结果", Object.entries(frame.regs).map(([key, value]) => `${key}=${value}`).join("，")]] });
+}
+
+class CoControlFlowLab extends CoInstructionScenarioLab {
+  constructor() { super("if 条件成立 · 等待比较", CO_CONTROL_SCENARIOS, "ifTrue", coControlVisual); }
+}
+
+const CO_FUNCTION_MODEL = Object.freeze({
+  wordBytes: 4,
+  initialEsp: 1024,
+  callerEbp: 1088,
+  callerParentEbp: 1152,
+  callerReturnTarget: "parent-resume",
+  callerLocalBytes: 64,
+  addedStackWords: 5, // 两个参数、返回地址、保存的 EBP、局部变量 t。
+  x: 125,
+  y: 80,
+  xOffset: 8,
+  yOffset: 12,
+  localOffset: -4,
+  localBytes: 4,
+  parameterBytes: 8,
+  returnTarget: "caller-cleanup",
+});
+
+const CO_FUNCTION_CODE = Object.freeze([
+  { id: "push-y", group: "caller", text: "push 80" },
+  { id: "push-x", group: "caller", text: "push 125" },
+  { id: "call", group: "caller", text: "call add_func" },
+  { id: "caller-cleanup", group: "caller", text: "add esp,8" },
+  { id: "save-result", group: "caller", text: "mov [ebp-64],eax" },
+  { id: "save-ebp", group: "callee", text: "push ebp" },
+  { id: "set-ebp", group: "callee", text: "mov ebp,esp" },
+  { id: "alloc-local", group: "callee", text: "sub esp,4" },
+  { id: "load-x", group: "callee", text: "mov eax,[ebp+8]" },
+  { id: "add-y", group: "callee", text: "add eax,[ebp+12]" },
+  { id: "save-local", group: "callee", text: "mov [ebp-4],eax" },
+  { id: "load-local", group: "callee", text: "mov eax,[ebp-4]" },
+  { id: "leave", group: "callee", text: "leave" },
+  { id: "ret", group: "callee", text: "ret" },
+].map(Object.freeze));
+
+const CO_FUNCTION_PHASES = Object.freeze([
+  { label: "准备参数", brief: "从右向左，逐个压栈", step: 0 },
+  { label: "进入函数", brief: "保存返回点，建立栈帧", step: 3 },
+  { label: "读取并计算", brief: "算出结果，经局部变量返回", step: 7 },
+  { label: "返回调用者", brief: "先释放局部空间，再恢复基址", step: 11 },
+].map(Object.freeze));
+
+const CO_FUNCTION_STACK_ROWS = Object.freeze(Array.from({ length: CO_FUNCTION_MODEL.addedStackWords }, (_, index) => CO_FUNCTION_MODEL.initialEsp - (index + 1) * CO_FUNCTION_MODEL.wordBytes));
+
+function coFunctionNextText(id) {
+  const line = CO_FUNCTION_CODE.find((item) => item.id === id);
+  return line ? `${line.group === "caller" ? "调用者" : "add_func"} · ${line.text}` : "调用完成";
+}
+
+function coFunctionFreezeState(state) {
+  return Object.freeze({
+    ...state,
+    executed: Object.freeze([...state.executed]),
+    slots: Object.freeze(Object.fromEntries(Object.entries(state.slots).map(([address, slot]) => [address, Object.freeze({ ...slot })]))),
+  });
+}
+
+function coFunctionBuildFrames() {
+  const model = CO_FUNCTION_MODEL;
+  const frames = [];
+  // caller 的栈帧在本次演示前已建立；这些原有栈槽不会随 add 返回而释放。
+  const callerSlots = {
+    [model.callerEbp + model.wordBytes]: { value: model.callerReturnTarget, role: "caller 返回上级的位置", status: "used", owner: "caller" },
+    [model.callerEbp]: { value: model.callerParentEbp, role: "保存的上层 EBP", status: "used", owner: "caller" },
+    [model.initialEsp]: { value: null, role: "sum · caller 局部变量", status: "used", owner: "caller" },
+  };
+  let state = coFunctionFreezeState({ esp: model.initialEsp, ebp: model.callerEbp, eax: null, sum: null, next: "push-y", frameOpen: false, executed: [], slots: callerSlots });
+  const valueText = (value) => value === null ? "未写入" : String(value);
+
+  // 未优化课堂代码保留局部变量 t 的存取，突出 ESP 移动与 EBP 固定。
+  // LEAVE 拆为两个观察快照，但只有后半步提交，不能当作两条指令。
+  const record = (lesson, operation) => {
+    const before = state;
+    const next = { ...before, executed: [...before.executed], slots: Object.fromEntries(Object.entries(before.slots).map(([address, slot]) => [address, { ...slot }])) };
+    const instructionNumber = before.executed.length + (lesson.line ? 1 : 0);
+    const commitInstruction = Boolean(lesson.line) && lesson.commitInstruction !== false;
+    if (operation) operation(next);
+    if (commitInstruction && !next.executed.includes(lesson.line)) next.executed.push(lesson.line);
+    state = coFunctionFreezeState(next);
+    const changes = ["esp", "ebp", "eax", "sum"].filter((key) => before[key] !== state[key]).map((key) => Object.freeze({
+      label: key === "sum" ? "sum" : key.toUpperCase(), before: valueText(before[key]), after: valueText(state[key]),
+    }));
+    if (lesson.line === "save-local") changes.push(Object.freeze({ label: `t · M[${state.ebp + model.localOffset}]`, before: valueText(before.slots[state.ebp + model.localOffset].value), after: valueText(state.slots[state.ebp + model.localOffset].value) }));
+    if (lesson.line === "call" || lesson.line === "ret") changes.push(Object.freeze({ label: "EIP", before: lesson.line === "call" ? "调用者" : "add_func", after: lesson.line === "call" ? "add_func 入口" : "调用者继续处" }));
+    frames.push(Object.freeze({
+      ...lesson,
+      before,
+      state,
+      instructionNumber,
+      instructionPart: lesson.instructionPart || null,
+      commitInstruction,
+      espMotion: Object.freeze({ from: before.esp, to: state.esp, delta: state.esp - before.esp }),
+      ebpMotion: Object.freeze({ from: before.ebp, to: state.ebp, delta: state.ebp - before.ebp }),
+      writeAddresses: Object.freeze(lesson.writeAddresses || []),
+      changes: Object.freeze(changes),
+      active: Object.freeze(lesson.active || []),
+      eip: coFunctionNextText(state.next),
+    }));
+  };
+  const push = (target, value, role) => {
+    target.esp -= model.wordBytes;
+    target.slots[target.esp] = { value, role, status: "used" };
+  };
+  // 弹栈仅释放空间，物理内存中的旧字节并不会被自动清零。
+  const pop = (target) => {
+    const slot = target.slots[target.esp];
+    slot.status = "released";
+    target.esp += model.wordBytes;
+    return slot.value;
+  };
+  const yAddress = model.initialEsp - model.wordBytes;
+  const xAddress = yAddress - model.wordBytes;
+  const returnAddress = xAddress - model.wordBytes;
+  const savedEbpAddress = returnAddress - model.wordBytes;
+  const localAddress = savedEbpAddress + model.localOffset;
+
+  record({ phase: 0, line: null, title: "先认清 caller 原有的栈帧", operation: "EBP = 1088；ESP = 1024", text: "我们已在 caller 内部：它已预留 64B 局部空间，sum 在 1024，尚未赋值。接下来才开始调用 add。", invariant: "上面的 caller 栈帧一直保留，新的压栈发生在它下方。", active: [model.callerEbp, model.initialEsp] });
+  record({ phase: 0, line: "push-y", title: "先压第二个参数 y", operation: "ESP：1024 → 1020；M[1020] ← 80", text: "cdecl 约定参数从右向左入栈。ESP 先减 4，再把 y=80 写到新的栈顶。", invariant: "这里只压入了 y，x 还没进栈；EBP 保持 1088。", active: [yAddress], writeAddresses: [yAddress] }, (s) => { push(s, model.y, "参数 y"); s.next = "push-x"; });
+  record({ phase: 0, line: "push-x", title: "再压第一个参数 x", operation: "ESP：1020 → 1016；M[1016] ← 125", text: "再向低地址移动一格，把 x=125 写入。两个参数共占 8 字节，但函数尚未开始。", invariant: "压入的是参数值，不是参数的地址；EBP 仍不移动。", active: [xAddress], writeAddresses: [xAddress] }, (s) => { push(s, model.x, "参数 x"); s.next = "call"; });
+  record({ phase: 1, line: "call", title: "CALL 留下“回来接着做哪条”", operation: "ESP：1016 → 1012；保存返回地址", text: "先保存 CALL 后面的继续位置，再进入函数。这里回来后应执行 add esp,8，而不是重新 CALL。", invariant: "返回地址指向代码，不是参数，也不是返回值。", active: [returnAddress], writeAddresses: [returnAddress] }, (s) => { push(s, model.returnTarget, "返回地址"); s.next = "save-ebp"; });
+  record({ phase: 1, line: "save-ebp", title: "保存指回 caller 的基址", operation: "ESP：1012 → 1008；M[1008] ← 1088", text: "把 EBP 寄存器中的 1088 压入新栈顶，留下回到 caller 栈帧的线索。压入的不是 1088 那格里的 1152。", invariant: "EBP 仍指着 caller；这里只保存了寄存器值的副本。", active: [savedEbpAddress], writeAddresses: [savedEbpAddress] }, (s) => { push(s, s.ebp, "保存的旧 EBP"); s.next = "set-ebp"; });
+  record({ phase: 1, line: "set-ebp", title: "把这里定为当前栈帧的基准", operation: "EBP：1088 → 1008；ESP 不变", text: "EBP 改为 ESP 的值，两个指针暂时重合。向上越过旧 EBP 和返回地址，就是 x；再上一格是 y。", invariant: "x 在 [EBP+8]，y 在 [EBP+12]；接下来 ESP 会离开 EBP。", active: [savedEbpAddress] }, (s) => { s.ebp = s.esp; s.frameOpen = true; s.next = "alloc-local"; });
+  record({ phase: 1, line: "alloc-local", title: "给局部变量 t 留一格", operation: "ESP：1008 → 1004；EBP 保持 1008", text: "sub esp,4 只预留 4B 空间，不向内存写数据。新格位于 [EBP-4]，属于 t，此时尚未赋值。", invariant: "分配不等于赋值：不预设为 0，也不提前填入计算结果。", active: [localAddress, savedEbpAddress] }, (s) => { s.esp -= model.localBytes; s.slots[s.esp] = { value: null, role: "t · add 局部变量", status: "used", owner: "callee" }; s.next = "load-x"; });
+  record({ phase: 2, line: "load-x", title: "先把 x 读入 EAX", operation: "1008 + 8 = 1016；EAX ← 125", text: "方括号表示读取该地址的内容。1016 是地址，里面的 125 才是第一个加数。", invariant: "读栈不弹栈：ESP、EBP 和参数都不变。", active: [xAddress] }, (s) => { s.eax = s.slots[s.ebp + model.xOffset].value; s.next = "add-y"; });
+  record({ phase: 2, line: "add-y", title: "再取 y，与 EAX 相加", operation: "EAX：125 → 125 + 80 = 205", text: "[EBP+12] 定位到 1020，读出 y=80。相加只改 EAX；ESP 仍为 1004，EBP 仍为 1008。", invariant: "结果现在只在 EAX 中，t 和 caller 的 sum 均尚未赋值。", active: [yAddress] }, (s) => { s.eax += s.slots[s.ebp + model.yOffset].value; s.next = "save-local"; });
+  record({ phase: 2, line: "save-local", title: "把计算结果写入局部变量 t", operation: "M[EBP−4] = M[1004] ← 205", text: "现在才真正给 t 赋值：把 EAX 的 205 写进已分配的那一格。两个指针都不移动，EAX 也保持 205。", invariant: "未优化课堂代码保留 t，让“分配”和“写入”分开可见。", active: [localAddress], writeAddresses: [localAddress] }, (s) => { s.slots[s.ebp + model.localOffset].value = s.eax; s.next = "load-local"; });
+  record({ phase: 2, line: "load-local", title: "从 t 读出函数的返回值", operation: "EAX ← M[1004] = 205（数值不变）", text: "return t 从 [EBP-4] 读取 t 到 EAX。此前 EAX 已是 205，因此这次读取不会让数值发生变化。", invariant: "有读取动作不代表有数值变化；ESP、EBP、t 也都不变。", active: [localAddress] }, (s) => { s.eax = s.slots[s.ebp + model.localOffset].value; s.next = "leave"; });
+  record({ phase: 3, line: "leave", instructionPart: "1/2 · mov esp,ebp", commitInstruction: false, title: "LEAVE 先收回局部变量空间", operation: "ESP：1004 → 1008；EBP 不变", text: "先执行等价动作 mov esp,ebp：ESP 回到基准位置，t 那格被释放。旧数据 205 仍在内存，不再属于当前有效栈空间。", invariant: "LEAVE 还没完成；当前 EBP 仍是 add 的 1008。", active: [localAddress, savedEbpAddress] }, (s) => { s.slots[localAddress].status = "released"; s.esp = s.ebp; s.next = "leave"; });
+  record({ phase: 3, line: "leave", instructionPart: "2/2 · pop ebp", title: "LEAVE 再恢复 caller 的基址", operation: "EBP：1008 → 1088；ESP：1008 → 1012", text: "再执行等价动作 pop ebp：把栈顶保存的 1088 取回 EBP，ESP 增加 4。两个观察步骤合在一起才是一条 LEAVE。", invariant: "add 的局部空间和旧 EBP 槽已释放；caller 原有栈帧一直保留。", active: [savedEbpAddress, returnAddress, model.callerEbp] }, (s) => { s.ebp = pop(s); s.frameOpen = false; s.next = "ret"; });
+  record({ phase: 3, line: "ret", title: "RET 回到 CALL 后面", operation: "弹出返回地址 → EIP", text: "从栈顶取出之前保存的代码位置，回到调用者的 add esp,8。RET 没有替调用者清理参数。", invariant: "返回值走 EAX；返回位置走 EIP，两者不是一回事。", active: [returnAddress, xAddress] }, (s) => { s.next = pop(s); });
+  record({ phase: 3, line: "caller-cleanup", title: "调用者收回参数占用的空间", operation: "ESP ← 1016 + 8 = 1024", text: "两个参数各占 4 字节，调用者把 ESP 加 8，恢复到调用前的位置。旧数据仍在，但这些格已可复用。", invariant: "cdecl：参数由调用者清理，不是 RET 自动清理。", active: [xAddress, yAddress, model.initialEsp] }, (s) => { s.slots[xAddress].status = "released"; s.slots[yAddress].status = "released"; s.esp += model.parameterBytes; s.next = "save-result"; });
+  record({ phase: 3, line: "save-result", title: "把结果写回 caller 的局部变量", operation: "1088 − 64 = 1024；sum ← 205", text: "EBP 已恢复为 caller 的 1088，所以 [EBP-64] 正好找到它原有的 sum。把 EAX 中的返回值写入这一格，两个指针都不变。", invariant: "sum=205；ESP=1024、EBP=1088。caller 的栈帧继续使用。", active: [model.initialEsp], writeAddresses: [model.initialEsp] }, (s) => { s.sum = s.eax; s.slots[s.ebp - model.callerLocalBytes].value = s.eax; s.next = null; });
+  return Object.freeze(frames);
+}
+
+const CO_FUNCTION_SCENARIOS = Object.freeze({
+  call: Object.freeze({ id: "call", label: "函数调用与栈帧", short: "看懂 add(125,80) 怎样传参、计算和返回", frames: coFunctionBuildFrames() }),
+});
+
+const CO_FUNCTION_MOTION = Object.freeze({ maxDurationMs: 640, playbackIntervalRatio: 0.75 });
+
+function coFunctionLayoutMotion(stage, frame, animate = false) {
+  const map = stage.querySelector(".co-call-stack-map");
+  if (!map || !frame) return;
+  // 从同一张固定内存图测量起止点，折叠区和屏幕尺寸不会改变地址含义。
+  const mapRect = map.getBoundingClientRect();
+  const rowCenter = (address) => {
+    const row = map.querySelector(`[data-address="${address}"]`);
+    if (!row) return null;
+    const rect = row.getBoundingClientRect();
+    return rect.top - mapRect.top + rect.height / 2;
+  };
+  map.classList.remove("is-motion");
+  // 快速播放时也要留出看清写入结果的时间，不能让动画跨到下一帧。
+  const playbackInterval = CONFIG.speedDelay[els.speed.value] || CONFIG.speedDelay[3];
+  const duration = Math.min(CO_FUNCTION_MOTION.maxDurationMs, playbackInterval * CO_FUNCTION_MOTION.playbackIntervalRatio);
+  map.style.setProperty("--call-pointer-duration", `${duration}ms`);
+  for (const register of ["esp", "ebp"]) {
+    const track = map.querySelector(`[data-call-register="${register}"]`);
+    if (!track) continue;
+    const from = rowCenter(frame.before[register]);
+    const to = rowCenter(frame.state[register]);
+    if (from === null || to === null) continue;
+    track.style.setProperty("--call-from-y", `${from}px`);
+    track.style.setProperty("--call-to-y", `${to}px`);
+    track.style.setProperty("--call-path-top", `${Math.min(from, to)}px`);
+    track.style.setProperty("--call-path-size", `${Math.abs(to - from)}px`);
+    track.style.setProperty("--call-path-middle", `${(from + to) / 2}px`);
+  }
+  if (animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) map.classList.add("is-motion");
+}
+
+function coFunctionVisual(scenario, frame, frameIndex) {
+  const state = frame.state;
+  const phases = CO_FUNCTION_PHASES.map((phase, index) => `<button type="button" class="${index === frame.phase ? "is-active" : index < frame.phase ? "is-done" : ""}" data-call-step="${phase.step}"${index === frame.phase ? ' aria-current="step"' : ""}><span>0${index + 1}</span><strong>${phase.label}</strong><small>${phase.brief}</small></button>`).join("");
+  const programGroup = (group, title) => `<div class="co-call-code-group"><header>${title}</header><ol class="co-call-code">${CO_FUNCTION_CODE.filter((line) => line.group === group).map((line) => {
+    const current = line.id === frame.line;
+    const next = line.id === state.next;
+    const done = state.executed.includes(line.id);
+    return `<li class="${current ? "is-current" : next ? "is-next" : done ? "is-done" : ""}" data-call-line="${line.id}"><code>${escapeHtml(line.text)}</code><small>${current ? frame.instructionPart ? `观察 ${frame.instructionPart.split(" · ")[0]}` : "本步执行" : next ? "下一条" : done ? "已执行" : ""}</small></li>`;
+  }).join("")}</ol></div>`;
+  const slotValue = (slot) => !slot ? "未分配" : slot.value === CO_FUNCTION_MODEL.callerReturnTarget ? "返回上级" : slot.role === "返回地址" ? "返回 caller" : slot.value === null ? "尚未赋值" : String(slot.value);
+  const renderSlot = (address, caller = false) => {
+    const slot = state.slots[address];
+    const active = frame.active.includes(address);
+    const released = slot && slot.status === "released";
+    const offset = !caller && state.frameOpen && slot ? address - state.ebp : null;
+    const offsetText = offset === null ? "" : offset === 0 ? "[EBP] · " : `[EBP${offset > 0 ? "+" : ""}${offset}] · `;
+    const value = slotValue(slot);
+    const role = slot ? `${released ? "已释放 · " : offsetText}${slot.role === "返回地址" ? "继续到 add esp,8" : slot.value === CO_FUNCTION_MODEL.callerReturnTarget ? "caller 返回地址" : caller && address === CO_FUNCTION_MODEL.initialEsp ? "caller 的 sum" : slot.role}` : "本次调用尚未占用";
+    const delayedWrite = frame.writeAddresses.includes(address) && frame.espMotion.delta !== 0;
+    const valueHtml = delayedWrite ? `<span class="co-call-value"><strong class="co-call-value-before" aria-hidden="true">${escapeHtml(slotValue(frame.before.slots[address]))}</strong><strong class="co-call-value-after">${escapeHtml(value)}</strong></span>` : `<strong>${escapeHtml(value)}</strong>`;
+    return `<div class="co-call-slot ${active ? "is-active" : ""} ${slot ? released ? "is-released" : "is-used" : ""} ${caller ? "is-caller-slot" : ""}" data-address="${address}" data-state="${slot ? slot.status : "unused"}"${delayedWrite ? ' data-call-write="true"' : ""}><code class="co-call-address">${address}</code><div class="co-call-cell">${valueHtml}<small>${escapeHtml(role)}</small></div><div class="co-call-pointer-space" aria-hidden="true"></div></div>`;
+  };
+  const model = CO_FUNCTION_MODEL;
+  const foldedBytes = model.callerLocalBytes - model.wordBytes;
+  const callerSlots = `${renderSlot(model.callerEbp + model.wordBytes, true)}${renderSlot(model.callerEbp, true)}<div class="co-call-folded" aria-label="caller 其余局部空间：${model.callerEbp - model.wordBytes} 至 ${model.initialEsp + model.wordBytes}，${foldedBytes / model.wordBytes} 格，共 ${foldedBytes} 字节，折叠显示"><code>${model.callerEbp - model.wordBytes}…${model.initialEsp + model.wordBytes}</code><span>${foldedBytes / model.wordBytes} 格 / ${foldedBytes}B 已折叠</span></div>${renderSlot(model.initialEsp, true)}`;
+  const stackGroups = [
+    { label: "参数", addresses: CO_FUNCTION_STACK_ROWS.slice(0, model.parameterBytes / model.wordBytes) },
+    { label: "调用记录", addresses: CO_FUNCTION_STACK_ROWS.slice(model.parameterBytes / model.wordBytes, -1) },
+    { label: "局部", addresses: CO_FUNCTION_STACK_ROWS.slice(-1) },
+  ];
+  const slots = stackGroups.map((group) => `<div class="co-call-stack-group"><span class="co-call-stack-bracket">${group.label}</span>${group.addresses.map((address) => renderSlot(address)).join("")}</div>`).join("");
+  const addedStatus = state.frameOpen ? "EBP 固定在本帧" : frameIndex === 0 ? "未占用" : state.esp === model.initialEsp ? "已释放" : frame.phase === 3 ? "返回中" : "压栈中";
+  const tracks = ["esp", "ebp"].map((name) => {
+    const from = frame.before[name], to = state[name], delta = to - from;
+    return `<div class="co-call-pointer-track is-${name}${delta ? " has-move" : ""}" data-call-register="${name}" data-from="${from}" data-to="${to}" role="img" aria-label="${name.toUpperCase()}${delta ? ` 从 ${from} 移到 ${to}，${delta > 0 ? "增加" : "减少"} ${Math.abs(delta)} 字节` : ` 保持 ${to} 不变`}"><span class="co-call-track-title">${name.toUpperCase()}</span>${delta ? `<span class="co-call-pointer-ghost" aria-hidden="true">原位置</span><span class="co-call-pointer-path is-${delta > 0 ? "up" : "down"}" aria-hidden="true"></span><span class="co-call-pointer-delta" aria-hidden="true">${delta > 0 ? "+" : ""}${delta}B</span>` : ""}<span class="co-call-pointer-current" aria-hidden="true">← ${name.toUpperCase()}</span></div>`;
+  }).join("");
+  const changes = frame.changes.map((change) => `<div><span>${change.label}</span><code>${escapeHtml(change.before)} → ${escapeHtml(change.after)}</code></div>`).join("");
+  const registers = [["ESP", "当前栈顶", state.esp], ["EBP", "栈帧基址", state.ebp], ["EAX", "返回值", state.eax]].map(([name, label, value]) => `<div class="${frame.changes.some((change) => change.label === name) ? "is-changed" : ""}" data-register="${name}"><span>${name} · ${label}</span><strong>${value === null ? "未写入" : value}</strong></div>`).join("");
+  return `<article class="co-call-lesson" data-call-frame="${frameIndex}">
+    <header class="co-call-heading"><div><h2>${scenario.label}</h2><p>32 位 x86 · cdecl · 保留局部变量的未优化课堂代码</p></div><div class="co-call-source"><code>sum = add(125, 80);</code><small>int add(int x, int y) { int t = x + y; return t; }</small></div></header>
+    <nav class="co-call-phases" aria-label="函数调用的四个阶段">${phases}</nav>
+    <div class="co-call-main">
+      <section class="co-call-program"><h3>执行代码</h3>${programGroup("caller", "caller · 调用者")}${programGroup("callee", "add_func · add 函数")}<div class="co-call-eip" title="EIP 用代码位置表示；LEAVE 前半步只是指令内部观察"><span>${frame.line && !frame.commitInstruction ? "指令内" : "EIP →"}</span><code>${frame.line && !frame.commitInstruction ? "LEAVE 尚未完成" : escapeHtml(frame.eip)}</code></div></section>
+      <section class="co-call-stack"><h3>调用栈 <small>左列：十进制地址 · 普通格 4B</small></h3><div class="co-call-stack-map"><section class="co-call-frame is-caller" aria-label="caller 已有栈帧"><header class="co-call-frame-head"><strong>caller 已有栈帧</strong><span>始终保留</span></header>${callerSlots}</section><section class="co-call-frame is-added" aria-label="本次调用新增空间"><header class="co-call-frame-head"><strong>本次调用新增 ↓</strong><span>${addedStatus}</span></header><div class="co-call-stack-rows">${slots}</div></section><div class="co-call-pointer-layer">${tracks}</div></div></section>
+      <aside class="co-call-detail" aria-live="polite" aria-atomic="true"><div class="co-call-step-label">${frame.instructionNumber === 0 ? "调用前 · 尚未执行" : `第 ${frame.instructionNumber} / ${CO_FUNCTION_CODE.length} 条${frame.instructionPart ? ` · ${frame.instructionPart}` : " · 执行后状态"}`}</div><h3>${frame.title}</h3><code class="co-call-operation">${escapeHtml(frame.operation)}</code><p class="co-call-reason">${frame.text}</p><div class="co-call-changes">${changes || `<div><span>ESP / EBP</span><code>${state.esp} / ${state.ebp}（不变）</code></div>`}</div><div class="co-call-registers">${registers}</div><p class="co-call-takeaway">${frame.invariant}</p></aside>
+    </div>
+  </article>`;
+}
+
+class CoFunctionCallLab extends CoInstructionScenarioLab {
+  constructor() { super("函数调用与栈帧 · 尚未执行", CO_FUNCTION_SCENARIOS, "call", coFunctionVisual); }
+
+  run() {
+    const scenario = { ...CO_FUNCTION_SCENARIOS.call, frames: coFunctionBuildFrames() };
+    this.activeScenario = scenario.id;
+    this.frames = scenario.frames;
+    const steps = scenario.frames.map((frame, index) => {
+      const step = demoStep(scenario.label, frame.title, frame.text, frame.invariant, coFunctionVisual(scenario, frame, index));
+      step.summary = `${scenario.label} · ${index + 1}/${scenario.frames.length} · ${frame.title}`;
+      return step;
+    });
+    this.lastSummary = `${scenario.label} · 初态 + ${CO_FUNCTION_CODE.length} 条指令`;
+    return steps;
+  }
+}
+
+const CO_CISC_CODE = Object.freeze(["LOAD ACC,[a]", "MUL ACC,[b]", "ADD ACC,[c]", "STORE [y],ACC"]);
+const CO_RISC_CODE = Object.freeze(["LOAD R1,[a]", "LOAD R2,[b]", "MUL R3,R1,R2", "LOAD R4,[c]", "ADD R5,R3,R4", "STORE [y],R5"]);
+const CO_CISC_RISC_SCENARIOS = Object.freeze({
+  compare: {
+    id: "compare", label: "同步执行对照", short: "y=a*b+c，a=2，b=3，c=1",
+    frames: [
+      { title: "两边先从主存读取 a=2", text: "CISC 装入累加器；RISC 用 LOAD 写通用寄存器 R1。", invariant: "两条轨道的输入完全相同。", cisc: 0, risc: 0, cvalue: "ACC=2", rvalue: "R1=2", result: "待定" },
+      { title: "准备并执行乘法", text: "CISC 的 MUL 可直接读主存 b；RISC 必须先 LOAD b，再做寄存器乘法。", invariant: "RISC 算术指令只访问寄存器。", cisc: 1, risc: 2, cvalue: "ACC=2×3=6", rvalue: "R3=R1×R2=6", result: "6" },
+      { title: "加上 c=1", text: "CISC ADD 直接读 [c]；RISC 先 LOAD R4,[c]，再 ADD。", invariant: "两边都得到 7，但指令组织方式不同。", cisc: 2, risc: 4, cvalue: "ACC=6+1=7", rvalue: "R5=R3+R4=7", result: "7" },
+      { title: "把结果写回 y", text: "两边最后都显式 STORE 到主存 y。", invariant: "最终 M[y]=7。", cisc: 3, risc: 5, cvalue: "M[y]=7", rvalue: "M[y]=7", result: "7" },
+      { title: "只比较结构，不武断比较速度", text: "本课堂模型中 CISC 4 条、RISC 6 条；真实速度还取决于时钟、实现和流水线。", invariant: "单个例子的指令条数不能推出哪种架构一定更快。", cisc: 3, risc: 5, cvalue: "M[y]=7 · 共 4 条", rvalue: "M[y]=7 · 共 6 条", result: "7" },
+    ],
+  },
+});
+
+function coCiscRiscVisual(scenario, frame, frameIndex) {
+  const lane = (kind, title, code, active, value) => `<section class="co-isa-lane is-${kind}"><header><span>${title}</span><strong>${kind === "cisc" ? "复杂指令轨道" : "Load / Store 轨道"}</strong></header>${coInstructionCode(code, [active])}<footer><span>本拍结果</span><strong>${escapeHtml(value)}</strong></footer></section>`;
+  const body = `<section class="co-isa-body"><section class="co-isa-expression"><span>高级语言表达式</span><strong>y = a × b + c</strong><code>a=2 · b=3 · c=1</code></section><section class="co-isa-lanes">${lane("cisc", "CISC 课堂模型", CO_CISC_CODE, frame.cisc, frame.cvalue)}${lane("risc", "RISC 课堂模型", CO_RISC_CODE, frame.risc, frame.rvalue)}</section><section class="co-isa-comparison"><div><span>算术指令访存</span><strong>CISC：允许</strong><strong>RISC：不允许</strong></div><div><span>通用寄存器</span><strong>CISC：较少 / 专用</strong><strong>RISC：较多 / 统一</strong></div><div><span>控制实现</span><strong>CISC：常见微程序</strong><strong>RISC：常见硬布线</strong></div><div><span>流水线</span><strong>CISC：长度差异较大</strong><strong>RISC：格式规整友好</strong></div></section></section>`;
+  return coInstructionVisual({ kicker: "课堂伪 ISA · 不代表具体处理器", title: scenario.label, subtitle: scenario.short, process: scenario.frames.map((item) => item.title), activeIndex: frameIndex, body, facts: [["CISC 指令数", "4 条（本模型）"], ["RISC 指令数", "6 条（本模型）"], ["当前结果", frame.result], ["结论边界", "不能仅凭条数判断速度"]] });
+}
+
+class CoCiscRiscLab extends CoInstructionScenarioLab {
+  constructor() { super("CISC / RISC · 等待同步执行", CO_CISC_RISC_SCENARIOS, "compare", coCiscRiscVisual); }
+}
+
 const labs = {
   avl: new AvlLab(),
   rb: new RedBlackLab(),
@@ -7474,6 +9774,16 @@ const labs = {
   graph: new GraphLab(),
   coBuildPipeline: new CoBuildPipelineLab(),
   coHardwareFlow: new CoHardwareFlowLab(),
+  coCpuCycle: new CoCpuCycleLab(),
+  coController: new CoControllerLab(),
+  coPipeline: new CoPipelineLab(),
+  coInstructionEncoding: new CoInstructionEncodingLab(),
+  coInstructionPc: new CoInstructionPcLab(),
+  coDataAddressing: new CoDataAddressingLab(),
+  coAssemblyReading: new CoAssemblyReadingLab(),
+  coControlFlow: new CoControlFlowLab(),
+  coFunctionCall: new CoFunctionCallLab(),
+  coCiscRisc: new CoCiscRiscLab(),
   coPerformance: new CoPerformanceLab(),
   coRadix: new CoRadixLab(),
   coComplement: new CoArithmeticLab(),
@@ -8282,6 +10592,211 @@ const MODULES = [
     cases: [],
   },
   {
+    id: "co-instruction-encoding",
+    domain: "co",
+    category: "指令系统",
+    title: "指令编码与扩展操作码",
+    short: "动态字段尺、编码分配与 CPU 译码",
+    intro: "使用四个固定小节，从地址字段和三种字长进入，再逐层完成 15/15/15/16 与 15/12/62/32 两次扩展操作码分配。",
+    knowledgeTitle: "扩展操作码是在地址字段减少后借位",
+    knowledgeText: "先给长地址指令分配短操作码，再把保留前缀向后扩展。核心不是背编码，而是确保已分配短码不成为任何长码的前缀。",
+    knowledgePoints: ["地址字段越少，可用于扩展操作码的位越多。", "每一层都要记清使用多少、保留多少、展开后得到多少。", "最终编码必须无重复、无短码前缀冲突。"],
+    lab: labs.coInstructionEncoding,
+    controls: renderCoInstructionEncodingControls,
+    initialSteps: () => labs.coInstructionEncoding.run(),
+    legendItems: [],
+    notes: ["零至四地址小节按 PPT 统计完成整条指令的总访存，包含 1 次取指。", "经典案例每层保留全 1 前缀，最终得到 15/15/15/16。", "综合案例的剩余账本为 1→16、4→64、2→32。"],
+    cases: [],
+  },
+  {
+    id: "co-instruction-pc",
+    domain: "co",
+    category: "指令系统",
+    title: "PC 与指令寻址",
+    short: "顺序地址、变长指令、显式转移",
+    intro: "固定使用 LDA 1000、ADD 1001、DEC 1200、JMP 7 指令表，分别观察 PC+1、PC+2、PC+n 和 JMP 覆盖顺序地址。",
+    knowledgeTitle: "PC 保存的是下一条要取的指令地址",
+    knowledgeText: "顺序执行时，PC 增量由编址单位和当前指令长度共同决定；转移指令执行时再用目标地址覆盖顺序地址。",
+    knowledgePoints: ["按字编址的 +1 是跨过一个指令字。", "按字节编址时，16 位固定长指令需要 +2。", "JMP 取指后先得到顺序地址，执行时再覆盖 PC。"],
+    lab: labs.coInstructionPc,
+    controls: renderCoInstructionPcControls,
+    initialSteps: () => labs.coInstructionPc.run(),
+    legendItems: [],
+    notes: ["地址旁同时标出第几个指令字或第几个字节，避免把地址误当数据。", "变长指令必须译码后才能确定 n。", "本实验不重复讲数据寻址和相对寻址。"],
+    cases: [],
+  },
+  {
+    id: "co-data-addressing",
+    domain: "co",
+    category: "指令系统",
+    title: "数据寻址与有效地址",
+    short: "9 种教学寻址 + 1 个 x86 综合通路",
+    intro: "九个原理小节分别使用最适合它的教学装置，再用一个真实 32 位 x86 案例串联 EIP、EBX、ECX、地址生成单元、数据 Cache 与 EAX。",
+    knowledgeTitle: "不同寻址方式解决的是不同问题",
+    knowledgeText: "基础寻址先区分数据究竟在指令、寄存器还是主存；基址、变址和相对寻址再分别解决程序重定位、数组遍历和分支跳转。最后切换到真实 x86，观察这些地址成分如何同时工作。",
+    knowledgePoints: ["直接与间接寻址共用固定主存快照，同一地址不会在案例间变值。", "基址看程序搬家，变址看数组游标，相对寻址看取指后 PC 与回边。", "立即数和寄存器寻址不形成主存 EA。", "x86 综合案例把指令地址通路和数据地址通路严格分开。"],
+    lab: labs.coDataAddressing,
+    controls: renderCoDataAddressingControls,
+    initialSteps: () => labs.coDataAddressing.run(),
+    legendItems: [],
+    notes: ["所有访存次数只统计执行阶段的数据访问，不包含取指；相对转移本身为 0 次数据访存。", "前九节是按字编址教学机；x86 综合节是按字节编址的真实架构模型。", "x86 的一次数据读请求不等于一次 DRAM 访问，是否访问主存取决于 Cache。"],
+    cases: [],
+  },
+  {
+    id: "co-assembly-reading",
+    domain: "co",
+    category: "指令系统",
+    title: "x86 指令：从初态到写回",
+    short: "8 组独立案例，保留执行前后状态",
+    intro: "每条指令从固定初态开始，依次识别操作数、演算或传送、写回并比较。覆盖部分寄存器、MOV、宽度、算术、乘除、位操作、标志位和两种汇编语法。",
+    knowledgeTitle: "先看原值，再看运算，最后看哪里变了",
+    knowledgeText: "四步是讲解顺序，不是实际 CPU 的四个时钟周期。案例之间互相独立；计算结果出现时，目的寄存器还未写回。",
+    knowledgePoints: ["MOV 不清空源；AL、AH、AX 的写入只覆盖 EAX 对应的部分。", "byte/word/dword 覆盖 1/2/4 个字节，小端序先放低位字节。", "MUL 和 DIV 等指令要同时观察隐含的 EAX、EDX。", "CMP/TEST 不写回操作数；有些指令的部分标志位未定义。"],
+    lab: labs.coAssemblyReading,
+    controls: renderCoAssemblyReadingControls,
+    initialSteps: () => labs.coAssemblyReading.run(),
+    legendItems: [],
+    notes: ["默认模型为 32 位 x86；数值同时提供十进制与十六进制。", "页面展示 OF/SF/ZF/CF，未展开 PF/AF。", "实际 x86 地址比例因子只能是 1、2、4、8；示例使用合法的 ×4。", "选择与循环、调用与栈帧在对应独立实验中讲解。"],
+    cases: [],
+  },
+  {
+    id: "co-control-flow",
+    domain: "co",
+    category: "指令系统",
+    title: "选择与循环的机器级表示",
+    short: "CMP、标志位、条件跳转、循环回边",
+    intro: "用 a=7、b=6 的 if、1 到 100 的累加和 ECX=3 的 loop，观察高级语言结构怎样变成比较与跳转。",
+    knowledgeTitle: "CPU 没有 if 和 for，只有比较与改写 PC",
+    knowledgeText: "CMP 产生标志位，条件跳转根据标志位选择下一条指令；循环只是让某条跳转边反复被采用。",
+    knowledgePoints: ["CMP 修改标志位但不保存减法结果。", "有符号大小比较要联合 OF、SF 和 ZF。", "LOOP 隐含执行 ECX-- 并判断是否回跳。"],
+    lab: labs.coControlFlow,
+    controls: renderCoControlFlowControls,
+    initialSteps: () => labs.coControlFlow.run(),
+    legendItems: [],
+    notes: ["页面只高亮本拍实际采用的路径。", "1 到 100 的中间迭代折叠展示，结果严格为 5050。", "条件成立与不成立使用两个独立固定案例。"],
+    cases: [],
+  },
+  {
+    id: "co-function-call",
+    domain: "co",
+    category: "指令系统",
+    playbackDelayScale: 4,
+    title: "函数调用与栈帧",
+    short: "从调用前开始，逐条看懂传参、栈帧和返回",
+    intro: "以 sum=add(125,80) 为例，每次只执行一条指令，同步观察代码位置、栈内容和寄存器的前后变化。",
+    knowledgeTitle: "参数怎样传进去，结果怎样带回来",
+    knowledgeText: "本例采用 32 位 x86 cdecl 调用约定与 EBP 栈帧。每个栈槽占 4 字节，建立栈帧后才用 EBP+8、EBP+12 访问参数。",
+    knowledgePoints: ["CALL 保存返回位置，参数由调用者事先压入。", "EBP 固定当前栈帧，ESP 指向当前栈顶。", "RET 弹出返回地址；add esp,8 由调用者清理参数。"],
+    lab: labs.coFunctionCall,
+    controls: renderCoFunctionCallControls,
+    initialSteps: () => labs.coFunctionCall.run(),
+    legendItems: [],
+    notes: ["地址用十进制字节地址表示，压入一个 32 位值时 ESP 减 4。", "EIP 用对应代码位置表示，不假设 x86 指令等长。", "释放栈空间不等于清零内存；返回值通过 EAX 交回调用者。"],
+    cases: [],
+  },
+  {
+    id: "co-cisc-risc",
+    domain: "co",
+    category: "指令系统",
+    title: "CISC 与 RISC 对照",
+    short: "同一表达式、两条指令轨道、结构化比较",
+    intro: "固定执行 y=a*b+c，a=2、b=3、c=1；CISC 轨道允许算术指令访存，RISC 轨道坚持 Load/Store。",
+    knowledgeTitle: "比较的是指令系统组织方式，不是单题速度",
+    knowledgeText: "CISC 倾向把复杂工作封装进较强指令，RISC 倾向用规整的寄存器指令组合完成；两边最终计算结果完全相同。",
+    knowledgePoints: ["RISC 只有 LOAD/STORE 访问主存。", "规整格式和统一寄存器有利于流水线。", "指令条数不能单独代表执行时间。"],
+    lab: labs.coCiscRisc,
+    controls: renderCoCiscRiscControls,
+    initialSteps: () => labs.coCiscRisc.run(),
+    legendItems: [],
+    notes: ["所有指令与计数均为课堂伪 ISA。", "本例 CISC 4 条、RISC 6 条，不代表所有程序。", "真实性能还取决于 CPI、时钟频率、缓存和具体微架构。"],
+    cases: [],
+  },
+  {
+    id: "co-cpu-cycle",
+    domain: "co",
+    category: "中央处理器",
+    title: "单总线 CPU 的指令周期与数据通路",
+    short: "四个指令周期、11 个节拍、逐拍控制信号",
+    intro: "固定执行 ADD (R0), R1：先从主存取出 R0 指向的操作数，再与 R1 相加写回 R0；指令结束后响应一次中断。",
+    knowledgeTitle: "周期是大阶段，节拍是具体硬件动作",
+    knowledgeText: "四个周期说明 CPU 正在完成哪类任务；T0 到 T10 则说明每一拍哪个部件输出、总线上是什么、哪个部件接收。",
+    knowledgePoints: [
+      "取指周期末尾完成译码，译码不是额外的第五个周期。",
+      "单总线同一拍只能有一个内部部件执行 out；Y 和 Z 用来暂存 ALU 两侧的数据。",
+      "本例按课件口径把寄存器间接取操作数单列为间址 / 取数周期。",
+    ],
+    lab: labs.coCpuCycle,
+    controls: renderCoCpuCycleControls,
+    phaseRules: [["取指", /先读懂|^T[0-2]：/], ["间址 / 取数", /^T[3-5]：/], ["执行", /^T[6-7]：/], ["中断", /^T(?:8|9|10)：/]],
+    phaseMarkers: ["1", "2", "3", "4"],
+    initialSteps: () => labs.coCpuCycle.run(),
+    legendItems: [
+      { className: "active", label: "当前输出部件" },
+      { className: "thread", label: "本拍数据通路" },
+      { className: "good", label: "本拍接收部件" },
+    ],
+    notes: [
+      "固定初值：PC=20，R0=100，M[100]=7，R1=5；执行后 R0=12。",
+      "T1 的主存读和 PC+1 使用不同通路，因此可以在同一拍完成。",
+      "中断固定在 ADD 完成后到来：EPC 保存断点 21，PC 转到服务程序入口 80。",
+      "不同教材对寄存器间接寻址的周期归类可能不同；本实验沿用课件的四周期口径。",
+    ],
+    cases: [],
+  },
+  {
+    id: "co-controller",
+    domain: "co",
+    category: "中央处理器",
+    title: "控制器实现：硬布线与微程序",
+    short: "一条 ADD 微程序、水平型微指令、同拍控制信号对照",
+    intro: "固定沿用 ADD (R0), R1 的 T5-T8：先看微程序如何逐条发出控制信号，再用 T6 对照硬布线控制器为什么能得到同一组信号。",
+    knowledgeTitle: "微程序不是另一种数据通路",
+    knowledgeText: "硬布线与微程序控制器都只负责产生控制信号，真正搬运和运算数据的仍是寄存器、总线与 ALU。区别在于前者由组合逻辑直接生成，后者从控制存储器读取微指令。",
+    knowledgePoints: [
+      "一条机器指令对应一段微程序，一段微程序由多条微指令组成。",
+      "一条水平型微指令可同时发出多个微命令，每个微命令对应一个硬件控制信号。",
+      "CMAR 保存微地址，CMDR 保存微指令；它们分别不同于 PC 和 MDR。",
+    ],
+    lab: labs.coController,
+    controls: renderCoControllerControls,
+    phaseRules: [["找入口", /^第 1 步/], ["读微指令", /^第 [2-3] 步/], ["发微命令", /^第 [4-7] 步/], ["选下地址", /^第 8 步/]],
+    phaseMarkers: ["1", "2", "3", "4"],
+    initialSteps: () => labs.coController.run(),
+    legendItems: [],
+    notes: [
+      "微程序地址 30、31、32、33、40 是本实验的课堂模型，不是某款真实 CPU 的固定编码。",
+      "水平型微指令字段较宽，但能在同一微周期并行发出多个微命令；垂直型编码更紧凑，通常还要再译码。",
+      "硬布线通常更快，微程序通常更容易修改；两者最终必须驱动同一套数据通路。",
+    ],
+    cases: [],
+  },
+  {
+    id: "co-pipeline",
+    domain: "co",
+    category: "中央处理器",
+    title: "五段流水线与冲突处理",
+    short: "理想重叠、转发、停顿、冲刷、结构冲突",
+    intro: "使用五个固定小节逐拍观察经典 IF、ID、EX、MEM、WB 流水线；每个小节独立开始，不让上一种冲突残留到下一种场景。",
+    knowledgeTitle: "冲突处理的目标不是停止流水线",
+    knowledgeText: "流水线控制器只在必要位置暂停、转发或冲刷，让没有冲突的阶段继续并行工作。先定位冲突发生在哪一拍，再决定应冻结前级、插入气泡还是作废错误路径。",
+    knowledgePoints: [
+      "经典顺序五段流水线主要出现 RAW 数据相关；通常不会出现 WAR、WAW。",
+      "ALU 结果可以旁路转发，紧邻的 Load-use 仍必须等待数据存储器读出结果。",
+      "stall 冻结前级，bubble 占据一个空执行槽，flush 作废错误路径指令。",
+    ],
+    lab: labs.coPipeline,
+    controls: renderCoPipelineControls,
+    initialSteps: () => labs.coPipeline.run("ideal"),
+    legendItems: [],
+    notes: [
+      "固定模型：五段 RISC、带转发、分支在 EX 判定，默认采用分离的指令 / 数据存储器。",
+      "结构冲突小节会显式切换为单端口统一存储器，其余小节不使用这一硬件限制。",
+      "表中的未来周期故意留空；只有推进时钟后才显示该拍实际进入的阶段。",
+      "短指令序列的 CPI 包含流水线装入和排空，不能据此误判稳定状态下的吞吐量。",
+    ],
+    cases: [],
+  },
+  {
     id: "co-performance",
     domain: "co",
     category: "计算机系统概述",
@@ -9060,6 +11575,232 @@ function renderCoCacheMappingControls() {
   });
 }
 
+function renderCoInstructionScenarioControls(lab, scenarios, guide, glossary) {
+  const scenarioOrder = Object.keys(scenarios);
+  const activeScenario = scenarios[lab.activeScenario] || scenarios[scenarioOrder[0]];
+  let currentGroup = "";
+  const scenarioTabs = scenarioOrder.map((scenarioId, index) => {
+    const scenario = scenarios[scenarioId];
+    const active = scenarioId === activeScenario.id;
+    const group = scenario.group && scenario.group !== currentGroup
+      ? `<p class="co-instruction-scenario-group" role="presentation">${escapeHtml(scenario.group)}</p>`
+      : "";
+    currentGroup = scenario.group || currentGroup;
+    return `${group}<button id="instructionScenarioTab-${scenarioId}" type="button" class="${active ? "is-active" : ""}" role="tab" aria-controls="visualStage" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-instruction-scenario="${scenarioId}"><span>${String(index + 1).padStart(2, "0")}</span><strong>${escapeHtml(scenario.label)}</strong><small>${escapeHtml(scenario.short)}</small></button>`;
+  }).join("");
+  els.controlArea.innerHTML = `
+    <section class="block co-instruction-controls">
+      <p class="eyebrow small">固定课堂案例 · 无需输入</p>
+      <h3>选择讲解小节</h3>
+      <div class="co-instruction-scenario-tabs" role="tablist" aria-label="固定课堂案例">
+        ${scenarioTabs}
+      </div>
+      <p id="instructionScenarioHint" class="co-instruction-scenario-hint">${escapeHtml(activeScenario.short)}</p>
+    </section>
+    <section class="block co-instruction-guide">
+      <h3>投屏时按这个顺序讲</h3>
+      <ol>${guide.map((item, index) => `<li><span>${index + 1}</span><strong>${escapeHtml(item)}</strong></li>`).join("")}</ol>
+    </section>
+    <section class="block co-instruction-glossary">
+      <h3>本实验只记这些量</h3>
+      <dl>${glossary.map(([term, meaning]) => `<div><dt>${escapeHtml(term)}</dt><dd>${escapeHtml(meaning)}</dd></div>`).join("")}</dl>
+    </section>`;
+  const scenarioButtons = [...document.querySelectorAll("[data-instruction-scenario]")];
+  scenarioButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      const scenarioId = button.dataset.instructionScenario;
+      scenarioButtons.forEach((item) => {
+        const active = item.dataset.instructionScenario === scenarioId;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", String(active));
+        item.tabIndex = active ? 0 : -1;
+      });
+      document.querySelector("#instructionScenarioHint").textContent = scenarios[scenarioId].short;
+      els.visualStage.setAttribute("aria-labelledby", `instructionScenarioTab-${scenarioId}`);
+      useLabSteps(lab.run(scenarioId));
+    });
+    button.addEventListener("keydown", (event) => {
+      const currentIndex = scenarioButtons.indexOf(button);
+      const lastIndex = scenarioButtons.length - 1;
+      const targetIndex = event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? lastIndex
+          : event.key === "ArrowRight" || event.key === "ArrowDown"
+            ? (currentIndex + 1) % scenarioButtons.length
+            : event.key === "ArrowLeft" || event.key === "ArrowUp"
+              ? (currentIndex - 1 + scenarioButtons.length) % scenarioButtons.length
+              : -1;
+      if (targetIndex < 0) return;
+      event.preventDefault();
+      scenarioButtons[targetIndex].focus();
+      scenarioButtons[targetIndex].click();
+    });
+  });
+  els.visualStage.setAttribute("role", "tabpanel");
+  els.visualStage.setAttribute("aria-labelledby", `instructionScenarioTab-${activeScenario.id}`);
+}
+
+function renderCoInstructionEncodingControls() {
+  renderCoInstructionScenarioControls(labs.coInstructionEncoding, CO_ENCODING_SCENARIOS,
+    ["看地址字段怎样让位给 OP", "看已用与保留的编码格", "沿保留前缀展开，再验证译码"],
+    [["OP", "决定执行哪种操作"], ["A1...", "指令中的地址字段"], ["保留", "不是完整操作码，需继续检查"]]);
+}
+
+function renderCoInstructionPcControls() {
+  renderCoInstructionScenarioControls(labs.coInstructionPc, CO_PC_SCENARIOS,
+    ["看当前 PC 指向哪里", "看当前指令占几个编址单元", "看选择器输出哪个下一地址"],
+    [["PC", "下一条要取的指令地址"], ["n", "当前指令长度"], ["JMP", "用目标地址覆盖顺序地址"]]);
+}
+
+function renderCoDataAddressingControls() {
+  renderCoInstructionScenarioControls(labs.coDataAddressing, CO_ADDRESSING_SCENARIOS,
+    ["先看本小节解决什么实际问题", "沿专属装置追踪地址与数据", "最后只数执行阶段的数据访存"],
+    [["A", "教学机指令中的形式地址"], ["EA", "真正使用的有效地址"], ["M[x]", "主存地址 x 中的内容"], ["EIP", "x86 的指令地址寄存器"]]);
+}
+
+function renderCoAssemblyReadingControls() {
+  const lab = labs.coAssemblyReading;
+  const activeGroup = CO_X86_CASES[lab.activeScenario].group;
+  els.controlArea.innerHTML = `<section class="co-x86-controls"><h3>x86 指令实验</h3><p>8 组内容 · 每条独立演示</p><div class="co-x86-groups" role="tablist" aria-label="x86 教学小节" aria-orientation="vertical">${CO_X86_GROUPS.map((group, index) => `<button type="button" role="tab" id="x86-group-${group.id}" data-x86-group="${group.id}" aria-controls="visualStage" aria-selected="${group.id === activeGroup}" tabindex="${group.id === activeGroup ? 0 : -1}" class="${group.id === activeGroup ? "is-active" : ""}"><span>0${index + 1}</span><strong>${escapeHtml(group.label)}</strong><small>${escapeHtml(group.short)}</small></button>`).join("")}</div><div class="co-x86-guide"><strong>先看原值，再点下一步</strong><p>第 3 步只演算，第 4 步才写回。左侧始终保留执行前的值。</p><p>切换案例即恢复独立初态。</p><p>0x 开头是十六进制，旁边同时给出十进制值。</p></div></section>`;
+  const buttons = [...els.controlArea.querySelectorAll("[data-x86-group]")];
+  buttons.forEach((button, index) => {
+    button.addEventListener("click", () => {
+      const group = CO_X86_GROUPS.find((item) => item.id === button.dataset.x86Group);
+      buttons.forEach((item) => {
+        const active = item === button;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", String(active));
+        item.tabIndex = active ? 0 : -1;
+      });
+      els.visualStage.setAttribute("aria-labelledby", button.id);
+      useLabSteps(lab.run(group.cases[0]));
+    });
+    button.addEventListener("keydown", (event) => {
+      const targetIndex = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : event.key === "ArrowDown" ? (index + 1) % buttons.length : event.key === "ArrowUp" ? (index + buttons.length - 1) % buttons.length : -1;
+      if (targetIndex < 0) return;
+      event.preventDefault();
+      buttons[targetIndex].focus();
+      buttons[targetIndex].click();
+    });
+  });
+  // 委托到不被逐帧替换的舞台；重复进入实验时不累积监听器。
+  els.visualStage.removeEventListener("click", lab.handleCaseClick);
+  els.visualStage.addEventListener("click", lab.handleCaseClick);
+  els.visualStage.setAttribute("role", "tabpanel");
+  els.visualStage.setAttribute("aria-labelledby", `x86-group-${activeGroup}`);
+}
+
+function renderCoControlFlowControls() {
+  renderCoInstructionScenarioControls(labs.coControlFlow, CO_CONTROL_SCENARIOS,
+    ["先定位当前汇编行", "读取 CMP 产生的标志位", "只沿本拍真正采用的边继续"],
+    [["CMP", "做减法只改标志位"], ["Jcc", "按标志位条件跳转"], ["回边", "让循环再次执行的跳转"]]);
+}
+
+function renderCoFunctionCallControls() {
+  // 单一案例直接在舞台内分阶段讲解，不再保留只有一个选项的侧栏。
+  els.controlArea.innerHTML = "";
+}
+
+function renderCoCiscRiscControls() {
+  renderCoInstructionScenarioControls(labs.coCiscRisc, CO_CISC_RISC_SCENARIOS,
+    ["两条轨道对齐看同一计算阶段", "观察算术指令是否直接访问主存", "最后只比较结构，不武断比较快慢"],
+    [["CISC", "复杂操作可封装进单条指令"], ["RISC", "Load/Store 与寄存器运算分开"], ["课堂模型", "计数只用于本固定案例"]]);
+}
+
+function renderCoCpuCycleControls() {
+  els.controlArea.innerHTML = `
+    <section class="block co-cpu-fixed-case">
+      <p class="eyebrow small">固定题面 · 播放时不改变</p>
+      <h3>${escapeHtml(CO_CPU_CYCLE.instruction)}</h3>
+      <p class="co-cpu-operation">主存[ R0 中的地址 ] + R1 <strong>-></strong> R0</p>
+      <dl>
+        <div><dt>PC</dt><dd>${CO_CPU_CYCLE.instructionAddress}<small>指向 ADD 指令</small></dd></div>
+        <div><dt>R0</dt><dd>${CO_CPU_CYCLE.operandAddress}<small>先作为主存地址</small></dd></div>
+        <div><dt>M[100]</dt><dd>${CO_CPU_CYCLE.operandValue}<small>第一个加数</small></dd></div>
+        <div><dt>R1</dt><dd>${CO_CPU_CYCLE.registerValue}<small>第二个加数</small></dd></div>
+      </dl>
+      <p class="co-cpu-notation-line"><code>(R0)=100</code> 表示 R0 存地址；<code>M[100]=7</code> 才是真正取到的加数。</p>
+    </section>
+    <section class="block co-cpu-brief-notes">
+      <h3>讲解时只看三件事</h3>
+      <ol>
+        <li><strong>单总线：</strong>同一拍只能有一个内部部件输出。</li>
+        <li><strong>四周期：</strong>取指、间址取数、执行、中断。</li>
+        <li><strong>中断：</strong>只在完整指令结束后响应。</li>
+      </ol>
+    </section>`;
+}
+
+function renderCoControllerControls() {
+  els.controlArea.innerHTML = `
+    <section class="block co-controller-case">
+      <p class="eyebrow small">固定案例 · 沿用上一实验</p>
+      <h3>${escapeHtml(CO_CPU_CYCLE.instruction)}</h3>
+      <p class="co-controller-case-equation">M[100] 的 7 + R1 的 5 <strong>→ R0 的 12</strong></p>
+      <dl>
+        <div><dt>关注节拍</dt><dd>T5-T8</dd></div>
+        <div><dt>微程序入口</dt><dd>地址 30</dd></div>
+        <div><dt>微指令类型</dt><dd>水平型</dd></div>
+        <div><dt>中断条件</dt><dd>INTR=1</dd></div>
+      </dl>
+    </section>
+    <section class="block co-controller-glossary">
+      <h3>先分清五个名词</h3>
+      <dl>
+        <div><dt>机器指令</dt><dd>CPU 要完成的完整任务，例如 ADD</dd></div>
+        <div><dt>微程序</dt><dd>完成一条机器指令的一串微指令</dd></div>
+        <div><dt>微指令</dt><dd>控制存储器中的一行</dd></div>
+        <div><dt>微命令</dt><dd>这一行发出的一个控制动作</dd></div>
+        <div><dt>微周期</dt><dd>读取并执行一条微指令所需的一拍</dd></div>
+      </dl>
+    </section>
+    <section class="block co-controller-register-note">
+      <h3>最容易混淆</h3>
+      <p><code>PC</code> 管机器指令地址，<code>CMAR</code> 管微指令地址。</p>
+      <p><code>MDR</code> 放主存数据，<code>CMDR</code> 放控制存储器读出的微指令。</p>
+    </section>`;
+}
+
+function renderCoPipelineControls() {
+  const scenarioOrder = ["ideal", "forwarding", "loadUse", "branch", "structural"];
+  els.controlArea.innerHTML = `
+    <section class="block co-pipeline-controls">
+      <p class="eyebrow small">五个独立小节 · 无需输入</p>
+      <h3>选择当前课堂案例</h3>
+      <div class="co-pipeline-scenario-tabs" role="tablist" aria-label="流水线固定案例">
+        ${scenarioOrder.map((scenarioId, index) => {
+          const scenario = CO_PIPELINE_SCENARIOS[scenarioId];
+          return `<button type="button" class="${index === 0 ? "is-active" : ""}" role="tab" aria-selected="${index === 0}" data-pipeline-scenario="${scenarioId}"><span>0${index + 1}</span><strong>${escapeHtml(scenario.title)}</strong><small>${escapeHtml(scenario.short)}</small></button>`;
+        }).join("")}
+      </div>
+      <p id="pipelineScenarioHint" class="co-pipeline-scenario-hint">${escapeHtml(CO_PIPELINE_SCENARIOS.ideal.model)}</p>
+    </section>
+    <section class="block co-pipeline-model-note">
+      <h3>固定五段</h3>
+      <ol>
+        ${CO_PIPELINE_STAGES.map((stage) => `<li><code>${stage.id}</code><strong>${escapeHtml(stage.label)}</strong><span>${escapeHtml(stage.note)}</span></li>`).join("")}
+      </ol>
+    </section>
+    <section class="block co-pipeline-reading-note">
+      <h3>读表只看两件事</h3>
+      <p><strong>竖着看：</strong>同一时钟有哪些指令并行工作。</p>
+      <p><strong>横着看：</strong>一条指令怎样依次走过五段。</p>
+    </section>`;
+  document.querySelectorAll("[data-pipeline-scenario]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const scenarioId = button.dataset.pipelineScenario;
+      document.querySelectorAll("[data-pipeline-scenario]").forEach((item) => {
+        const active = item.dataset.pipelineScenario === scenarioId;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", String(active));
+      });
+      document.querySelector("#pipelineScenarioHint").textContent = CO_PIPELINE_SCENARIOS[scenarioId].model;
+      useLabSteps(labs.coPipeline.run(scenarioId));
+    });
+  });
+}
+
 function coMemoryControlShell(title, description, fields, action = "开始逐步演示") {
   return `<form id="coMemoryForm" class="block co-memory-controls" novalidate>
     <h3>${escapeHtml(title)}</h3><p>${escapeHtml(description)}</p>${fields}
@@ -9236,8 +11977,13 @@ function renderCases(module) {
 
 function selectModule(moduleId) {
   stopPlayback();
+  els.visualStage.removeAttribute("role");
+  els.visualStage.removeAttribute("aria-labelledby");
   app.moduleId = moduleId;
   const module = getActiveModule();
+  els.visualStage.setAttribute("aria-label", module.id === "co-function-call"
+    ? "函数调用实验：左侧执行代码，中间调用栈，右侧本步变化"
+    : "实验可视化区域，可用方向键或横向滚动查看");
   document.body.classList.toggle("co-build-mode", module.id === "co-build-pipeline");
   document.body.classList.toggle("co-hardware-mode", module.id === "co-hardware-flow");
   document.body.classList.toggle("co-performance-mode", module.id === "co-performance");
@@ -9248,9 +11994,17 @@ function selectModule(moduleId) {
   document.body.classList.toggle("co-arithmetic-mode", module.id === "co-adder" || module.id === "co-multiplier");
   document.body.classList.toggle("co-ssd-mode", module.id === "co-ssd");
   document.body.classList.toggle("co-cache-mapping-mode", module.id === "co-cache-mapping");
+  document.body.classList.toggle("co-cpu-cycle-mode", module.id === "co-cpu-cycle");
+  document.body.classList.toggle("co-controller-mode", module.id === "co-controller");
+  document.body.classList.toggle("co-pipeline-mode", module.id === "co-pipeline");
+  document.body.classList.toggle("co-instruction-mode", CO_INSTRUCTION_MODULE_IDS.includes(module.id));
+  document.body.classList.toggle("co-encoding-mode", module.id === "co-instruction-encoding");
+  document.body.classList.toggle("co-x86-mode", module.id === "co-assembly-reading");
+  document.body.classList.toggle("co-data-addressing-mode", module.id === "co-data-addressing");
+  document.body.classList.toggle("co-function-call-mode", module.id === "co-function-call");
   document.body.classList.toggle("sort-external-mode", module.id === "sort-external");
   document.body.classList.toggle("co-memory-mode", false);
-  const compactWorkbench = module.id.startsWith("sort-") || module.compactWorkbench;
+  const compactWorkbench = module.id !== "co-cpu-cycle" && (module.id.startsWith("sort-") || module.compactWorkbench);
   document.body.classList.toggle("sort-mode", compactWorkbench);
   els.playBtn.hidden = Boolean(module.manualOnly);
   els.speed.closest(".speed-label").hidden = Boolean(module.manualOnly);
@@ -9290,8 +12044,12 @@ els.speed.addEventListener("input", () => {
   if (app.timer) startPlayback();
 });
 
+window.addEventListener("resize", () => {
+  if (app.moduleId === "co-function-call") coFunctionLayoutMotion(els.visualStage, labs.coFunctionCall.frames[app.stepIndex]);
+});
+
 document.addEventListener("keydown", (event) => {
-  if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement?.tagName)) return;
+  if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement?.tagName) || document.activeElement === els.visualStage) return;
   if (event.key === "ArrowLeft") prevStep();
   if (event.key === "ArrowRight") {
     stopPlayback();
